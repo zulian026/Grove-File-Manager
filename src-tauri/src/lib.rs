@@ -8690,12 +8690,22 @@ Modified = 2026-12-18 09:00:00
         std::os::unix::fs::symlink(base.join("rahasia.txt"), root.join("tautan.txt")).unwrap();
         let (port, stop) = start_share_server(root.clone()).unwrap();
         let get = |target: &str| -> String {
-            let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
-            let _ = s.set_read_timeout(Some(Duration::from_secs(5)));
-            write!(s, "GET {} HTTP/1.1\r\nHost: localhost\r\n\r\n", target).unwrap();
-            let mut resp = String::new();
-            let _ = s.read_to_string(&mut resp);
-            resp
+            // Retry: under parallel test load the server thread can be
+            // scheduled late and the first write may hit a broken pipe.
+            for _ in 0..5 {
+                if let Ok(mut s) = TcpStream::connect(("127.0.0.1", port)) {
+                    let _ = s.set_read_timeout(Some(Duration::from_secs(5)));
+                    if write!(s, "GET {} HTTP/1.1\r\nHost: localhost\r\n\r\n", target).is_ok() {
+                        let mut resp = String::new();
+                        let _ = s.read_to_string(&mut resp);
+                        if !resp.is_empty() {
+                            return resp;
+                        }
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            String::new()
         };
         let ok = get("/halo.txt");
         assert!(ok.starts_with("HTTP/1.1 200"), "{}", &ok[..ok.len().min(80)]);
