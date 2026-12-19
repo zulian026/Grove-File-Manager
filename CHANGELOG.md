@@ -1,0 +1,110 @@
+# Changelog
+
+All notable changes to Grove are documented here. Versions before 1.4.1 were
+developed locally and are summarized from the project notes; 1.4.1 is the
+first public release on GitHub.
+
+## [1.4.1] - 2026-12-19
+
+### Fixed
+- Frame hitch when opening a folder full of Git repositories: directory
+  listing is now async (`spawn_blocking`) instead of blocking the webview,
+  branch badges render immediately from `.git/HEAD`, and dirty dots fill in
+  asynchronously (parallel `git status`, max 4) without re-render or layout
+  shift. A navigation token cancels stale async results. Measured on a
+  12-repository fixture: 73 ms → 1 ms to first render.
+
+## [1.4.0] - 2026-12-19
+
+### Added
+- Six UI accent colors and comfortable/compact density in Settings
+  (persistent, live-apply; folders stay Grove green).
+- Rubber-band drag selection in grid/list, both panes (`Ctrl` adds, `Esc`
+  cancels, live status count, edge auto-scroll).
+- Thumbnail skeleton shimmer with fade-in; panel transitions. Animation
+  stops on reduced-motion, hidden window, and idle trim.
+- Informative drag ghost (name + item count), drop-target highlighting,
+  Copy/Move indicator.
+- Illustrated empty states per context (folder, search, Trash, Recent,
+  Starred, Smart Folder, tag) with relevant actions.
+
+## [1.3.3] - 2026-12-19
+
+### Changed
+- Directory polling only runs while the window is focused and not
+  idle-trimmed; focus triggers exactly one refresh.
+- `dir_signature` slimmed to one `lstat` per entry with commutative hashing
+  (5,000-file folder: ~25 ms → ~11 ms per check).
+- Automation timer only exists while a rule is enabled; idle trim is a
+  single-shot 60 s timeout instead of a repeating interval.
+
+## [1.3.2] - 2026-12-19
+
+### Fixed
+- All left-click dropdowns (New, Sort, Select, overflow menus, Details,
+  project actions) opened and instantly closed because the opening click
+  bubbled to the document handler. Menus now toggle correctly, support
+  keyboard navigation, and surface action errors as toasts. Added a
+  headless-Chrome menu harness (38 checks).
+
+## [1.3.1] - 2026-12-19
+
+### Changed
+- Idle memory optimization: WebKitGTK SHM renderer fallback
+  (`WEBKIT_DISABLE_DMABUF_RENDERER=1` when unset), `MALLOC_ARENA_MAX=2`,
+  idle cache trimming after 60 s, frontend cache caps, smaller thumbnails.
+  Measured idle PSS down 15–19% (≈308 → ≈263 MiB small folder), CPU idle 0%.
+
+## [1.3.0] - 2026-12-19
+
+### Added
+- Git panel: status, colored diffs, stage/unstage/discard, commit, branches,
+  log, pull/push on click only (no password handling).
+- Project detection and Run/Build/Test with streaming Output panel.
+- Build-folder size badges and clean-to-Trash with undo.
+- Code search via ripgrep with TODO/FIXME presets.
+- Smart Folders, automation rules (off by default, log + undo).
+- Masked previews for secret files (`.env`, keys, credentials).
+
+## [1.2.0] - 2026-12-18
+
+### Added
+- Virtual scrolling, lazy thumbnails with 200 MB LRU disk cache (image,
+  video, PDF), Columns and Gallery views.
+- Archive browsing without extraction; duplicate and largest-file finders.
+- Image and video tools; connect to phone/server via gvfs; share on local
+  network with QR code.
+- Full Indonesian UI translation; per-folder view preferences.
+
+## [1.1.1] - 2026-12-18
+
+### Fixed
+- Long Git branch badges no longer swallow folder names in list/grid.
+- Empty Trash processes every item, tolerates read-only trees, and reports
+  per-item failures instead of stopping at the first error.
+
+## [1.1.0] - 2026-12-18
+
+### Added
+- Persistent tabs, editable path bar, dual pane, bookmarks, auto-refresh.
+- Quick Look, Properties (chmod, SHA-256), Open With.
+- Compress/extract, bulk rename, undo, conflict dialog, transfer progress,
+  symlinks, Wayland clipboard, Open Terminal Here.
+- Content search with filters, group by, icon zoom, resizable columns,
+  select by pattern, Tags view, disk usage, eject, Git badges.
+- Settings, command palette, shortcut help, toasts.
+
+## [1.0.1] - 2026-12-18
+
+### Fixed
+- Sidebar toggle moved to the topbar so a hidden sidebar can always be
+  restored (`Ctrl+B`); persisted hidden state no longer traps the user.
+- All folders use a single Grove green instead of per-name colors.
+
+## [1.0.0] - 2026-12-18
+
+### Added
+- Initial release: sidebar (Library/Favorites/Locations, real storage),
+  breadcrumb navigation, grid/list views, Details panel, real thumbnails,
+  recursive search, freedesktop Trash/Recent/Starred, rename/cut/copy/paste,
+  dark/light themes.
