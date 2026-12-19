@@ -113,6 +113,22 @@ English and Indonesian.
 
 ## Installation
 
+### Download (Linux x86_64)
+
+Grab the tarball from the
+[latest release](https://github.com/zulian026/Grove-File-Manager/releases/latest),
+then:
+
+```sh
+tar -xzf grove-v1.4.1-linux-x86_64.tar.gz
+cd grove-v1.4.1-linux-x86_64
+./install.sh   # installs to ~/.local — no sudo
+```
+
+The binary dynamically links your system's `webkit2gtk-4.1` and `gtk3`
+libraries, so install those first (see Prerequisites). It was built on
+Arch/CachyOS (glibc 2.44); on older distributions, build from source instead.
+
 ### Prerequisites
 
 - [Rust](https://rustup.rs/) (stable) and the
