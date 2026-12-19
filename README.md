@@ -10,7 +10,7 @@
 [![Tauri 2](https://img.shields.io/badge/Tauri-2-24C8DB?logo=tauri&logoColor=white)](https://tauri.app/)
 [![Platform](https://img.shields.io/badge/Platform-Linux-blue?logo=linux&logoColor=white)](#installation)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/Version-1.4.1-brightgreen)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/Version-1.4.2-brightgreen)](CHANGELOG.md)
 [![CI](https://github.com/zulian026/Grove-File-Manager/actions/workflows/ci.yml/badge.svg)](https://github.com/zulian026/Grove-File-Manager/actions/workflows/ci.yml)
 
 [English](README.md) · [Bahasa Indonesia](README.id.md)
@@ -120,8 +120,8 @@ Grab the tarball from the
 then:
 
 ```sh
-tar -xzf grove-v1.4.1-linux-x86_64.tar.gz
-cd grove-v1.4.1-linux-x86_64
+tar -xzf grove-v1.4.2-linux-x86_64.tar.gz
+cd grove-v1.4.2-linux-x86_64
 ./install.sh   # installs to ~/.local — no sudo
 ```
 
@@ -177,6 +177,31 @@ install -Dm644 ../assets/grove.png ~/.local/share/icons/grove.png
 
 Configuration lives in `~/.config/grove/config.json`; the thumbnail cache in
 `~/.cache/grove/thumbs/`.
+
+### Make Grove the default file manager
+
+`./install.sh` installs the desktop entry (with an absolute `Exec` path, so
+GIO finds it even when `~/.local/bin` is not in your session `PATH`) and a
+user D-Bus service override for `org.freedesktop.FileManager1`, but it does
+**not** change your defaults. To switch:
+
+```sh
+./install.sh --set-default
+# or manually:
+xdg-mime default grove.desktop inode/directory
+gio mime inode/directory   # verify: Grove is Default + Registered
+```
+
+Then `xdg-open /some/folder`, `grove /some/file.zip` (browses the archive),
+`grove ~/Downloads/file.txt` (reveals it selected in its parent), and
+"Show in Folder" from browsers and other apps
+(`ShowFolders`/`ShowItems`/`ShowItemProperties`) all open in Grove.
+Grove is single-instance: later invocations forward their targets to the
+running window instead of stacking new ones. If another file manager
+(e.g. Nautilus) is currently running and holds
+`org.freedesktop.FileManager1`, "Show in Folder" keeps using it until it
+exits; Grove then takes the name over automatically, and the installed
+service override makes future D-Bus activations start Grove.
 
 ## Keyboard shortcuts
 

@@ -7,7 +7,9 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use tauri::{Emitter, State};
+use tauri::{Emitter, Manager, State};
+
+mod integration;
 
 #[derive(Serialize, Clone)]
 struct Entry {
@@ -1554,7 +1556,7 @@ fn percent_encode(s: &str) -> String {
     out
 }
 
-fn percent_decode(s: &str) -> String {
+pub(crate) fn percent_decode(s: &str) -> String {
     let bytes = s.as_bytes();
     let mut out = Vec::new();
     let mut i = 0;
@@ -1878,7 +1880,7 @@ fn set_default_app(path: String, desktop_id: String) -> Result<(), String> {
 
 // ---------- archives ----------
 #[derive(PartialEq)]
-enum ArchiveKind {
+pub(crate) enum ArchiveKind {
     Zip,
     Tar,
     SevenZip,
@@ -1886,7 +1888,7 @@ enum ArchiveKind {
     Other,
 }
 
-fn archive_kind(path: &Path) -> ArchiveKind {
+pub(crate) fn archive_kind(path: &Path) -> ArchiveKind {
     let name = path
         .file_name()
         .map(|n| n.to_string_lossy().to_ascii_lowercase())
@@ -7854,10 +7856,60 @@ fn save_config(json: String) -> Result<(), String> {
     fs::write(&p, json).map_err(|e| e.to_string())
 }
 
+#[tauri::command]
+fn take_pending_targets(
+    state: State<'_, Arc<integration::IntegrationState>>,
+) -> integration::PendingTargets {
+    state.take_pending()
+}
+
 pub fn run() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let cli = integration::parse_cli(&args);
+    match &cli.action {
+        integration::CliAction::Help => {
+            println!("{}", integration::USAGE);
+            return;
+        }
+        integration::CliAction::Version => {
+            println!("grove {}", env!("CARGO_PKG_VERSION"));
+            return;
+        }
+        integration::CliAction::Error(msg) => {
+            eprintln!("grove: {msg}\n\n{}", integration::USAGE);
+            std::process::exit(2);
+        }
+        integration::CliAction::Run => {}
+    }
+    let integration_state = integration::IntegrationState::new(cli.dbus_service);
+    // Single-instance + FileManager1. Bila Grove sudah jalan, target
+    // diteruskan ke instance itu dan proses ini keluar.
+    if matches!(
+        integration::spawn(integration_state.clone(), cli.targets.clone()),
+        integration::Startup::Forwarded
+    ) {
+        return;
+    }
+    if !cli.targets.is_empty() {
+        let (actions, errors) =
+            integration::resolve_targets(&cli.targets, integration::OpenMode::Open);
+        integration_state.enqueue(actions, errors, false);
+    }
+    let setup_state = integration_state.clone();
     tauri::Builder::default()
         .manage(TransferState {
             cancels: Arc::new(Mutex::new(HashMap::new())),
+        })
+        .manage(integration_state)
+        .setup(move |app| {
+            setup_state.set_app(app.handle().clone());
+            // Mode service D-Bus: jendela baru tampil saat Show* pertama.
+            if setup_state.dbus_service {
+                if let Some(window) = app.get_webview_window("main") {
+                    let _ = window.hide();
+                }
+            }
+            Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             home_info,
@@ -7951,7 +8003,8 @@ pub fn run() {
             cancel_smart,
             automation_preview,
             automation_apply,
-            trim_memory
+            trim_memory,
+            take_pending_targets
         ])
         .run(tauri::generate_context!())
         .expect("error while running Grove");

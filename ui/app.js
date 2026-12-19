@@ -272,6 +272,8 @@ const I18N = {
     discardConfirm:"Discard changes in", commit:"Commit", commitMessage:"Commit message…",
     pull:"Pull", push:"Push", newBranch:"New branch", branchName:"Branch name",
     gitLog:"Log", noChanges:"Working tree clean.", noGitRepo:"Not a Git repository.",
+    openMissing:"Path not found", openRemote:"Remote file:// host is not supported",
+    openUnsupported:"Only local paths and file:// URIs can be opened",
     noGitIdentity:"Git user name/email is not set — commits may fail.",
     commitDone:"Committed", runProject:"Run project", projectActions:"Project actions",
     output:"Output", stop:"Stop", clearLog:"Clear", copyLog:"Copy log", running:"Running…",
@@ -448,6 +450,8 @@ const I18N = {
     discardConfirm:"Buang perubahan di", commit:"Commit", commitMessage:"Pesan commit…",
     pull:"Pull", push:"Push", newBranch:"Branch baru", branchName:"Nama branch",
     gitLog:"Log", noChanges:"Working tree bersih.", noGitRepo:"Bukan repositori Git.",
+    openMissing:"Path tidak ditemukan", openRemote:"Host file:// jarak jauh tidak didukung",
+    openUnsupported:"Hanya path lokal dan URI file:// yang bisa dibuka",
     noGitIdentity:"Nama/email pengguna Git belum diatur — commit bisa gagal.",
     commitDone:"Ter-commit", runProject:"Jalankan proyek", projectActions:"Aksi proyek",
     output:"Output", stop:"Stop", clearLog:"Bersihkan", copyLog:"Salin log", running:"Berjalan…",
@@ -5741,6 +5745,48 @@ function renderV13Chrome() {
   const db = $("details-btn"); if (db) db.classList.toggle("active", !!cfg.details && !gitOpen);
 }
 
+/* Target dari luar (argumen CLI, xdg-open, D-Bus FileManager1
+   ShowFolders/ShowItems/ShowItemProperties, invocation kedua).
+   Backend mengantrekan aksi; frontend mengambilnya lewat
+   take_pending_targets — event "open-targets" hanya penanda bangun. */
+let openTargetsBusy = false;
+async function applyOpenActions(actions, errors) {
+  for (const e of errors || []) {
+    const label = e.reason === "remote-host" ? t("openRemote")
+      : e.reason === "unsupported-uri" ? t("openUnsupported") : t("openMissing");
+    toast(label + ": " + e.input, true);
+  }
+  if (!actions || !actions.length) return;
+  syncTab();
+  const firstIdx = tabs.length;
+  for (const a of actions) {
+    const v = a.kind === "archive"
+      ? { kind: "archive", path: a.path, cwd: "", origin: parentPath(a.path) || home.home }
+      : { kind: "folder", path: a.path };
+    const tab = blankTab(v);
+    tab.selected = a.select || [];
+    tab.anchor = (a.select || [])[0] || null;
+    tabs.push(tab);
+    if (a.kind === "archive") touchRecent(a.path);
+  }
+  await loadTab(firstIdx);
+  const first = actions[0];
+  if (first.select && first.select.length) scrollToEntry(first.select[0], 1);
+  if (first.properties) await propertiesDialog(first.properties);
+}
+async function drainOpenTargets() {
+  if (openTargetsBusy) return;
+  openTargetsBusy = true;
+  try {
+    const pending = await invoke("take_pending_targets").catch(() => null);
+    if (pending) await applyOpenActions(pending.actions, pending.errors);
+  } finally { openTargetsBusy = false; }
+}
+function initOpenTargets() {
+  if (window.__TAURI__ && window.__TAURI__.event)
+    window.__TAURI__.event.listen("open-targets", () => drainOpenTargets());
+}
+
 async function init() {
   try {
     const loaded = JSON.parse(await invoke("load_config"));
@@ -5781,7 +5827,9 @@ async function init() {
     tabs = [blankTab({ kind:"folder", path: cfg.lastPath || home.projects })];
     activeTabIdx = 0;
   }
+  initOpenTargets();
   await loadTab(activeTabIdx);
+  await drainOpenTargets();
   refreshNetwork(true);
   if (pane2Enabled()) await refreshPane2();
   if (cfg.selectedPath && entries.some(e => e.path === cfg.selectedPath) && !selected.size)

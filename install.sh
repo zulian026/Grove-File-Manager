@@ -1,0 +1,102 @@
+#!/bin/sh
+# Install Grove to ~/.local (no sudo). Run from the extracted release
+# tarball, or from a source checkout after building (binary is then taken
+# from src-tauri/target/release/grove).
+#
+#   ./install.sh                install binary, desktop entry, icon, and the
+#                               org.freedesktop.FileManager1 D-Bus service
+#   ./install.sh --set-default  also make Grove the default file manager
+#                               (inode/directory + archive types it browses)
+#
+# Without --set-default your current defaults are left untouched; the
+# commands to switch are printed at the end.
+set -e
+cd "$(dirname "$0")"
+
+SET_DEFAULT=0
+for arg in "$@"; do
+  case "$arg" in
+    --set-default) SET_DEFAULT=1 ;;
+    -h|--help) sed -n '2,13p' "$0"; exit 0 ;;
+    *) echo "install.sh: unknown option: $arg" >&2; exit 2 ;;
+  esac
+done
+
+BIN_SRC=""
+for cand in ./grove src-tauri/target/release/grove; do
+  if [ -f "$cand" ] && [ -x "$cand" ]; then BIN_SRC="$cand"; break; fi
+done
+if [ -z "$BIN_SRC" ]; then
+  echo "install.sh: grove binary not found (expected ./grove or src-tauri/target/release/grove)" >&2
+  exit 1
+fi
+DESKTOP_SRC=""
+ICON_SRC=""
+SERVICE_SRC=""
+for cand in ./grove.desktop assets/grove.desktop; do
+  [ -f "$cand" ] && DESKTOP_SRC="$cand" && break
+done
+for cand in ./grove.png assets/grove.png; do
+  [ -f "$cand" ] && ICON_SRC="$cand" && break
+done
+for cand in ./org.freedesktop.FileManager1.service assets/org.freedesktop.FileManager1.service; do
+  [ -f "$cand" ] && SERVICE_SRC="$cand" && break
+done
+
+BIN_DIR="$HOME/.local/bin"
+APP_DIR="$HOME/.local/share/applications"
+ICON_DIR="$HOME/.local/share/icons"
+DBUS_DIR="$HOME/.local/share/dbus-1/services"
+mkdir -p "$BIN_DIR" "$APP_DIR" "$ICON_DIR" "$DBUS_DIR"
+
+# Install through a temp name + rename so a running Grove is not disturbed.
+cp "$BIN_SRC" "$BIN_DIR/.grove.new"
+chmod +x "$BIN_DIR/.grove.new"
+mv "$BIN_DIR/.grove.new" "$BIN_DIR/grove"
+
+# Absolute Exec: desktop sessions do not always have ~/.local/bin in PATH,
+# and GIO hides applications whose Exec binary it cannot find.
+if [ -n "$DESKTOP_SRC" ]; then
+  sed "s|^Exec=grove|Exec=$BIN_DIR/grove|" "$DESKTOP_SRC" > "$APP_DIR/grove.desktop"
+fi
+if [ -n "$ICON_SRC" ]; then
+  cp "$ICON_SRC" "$ICON_DIR/grove.png"
+fi
+# "Show in Folder" (org.freedesktop.FileManager1) activation override.
+if [ -n "$SERVICE_SRC" ]; then
+  sed "s|^Exec=grove|Exec=$BIN_DIR/grove|" "$SERVICE_SRC" \
+    > "$DBUS_DIR/org.freedesktop.FileManager1.service"
+fi
+
+if command -v update-desktop-database >/dev/null 2>&1; then
+  update-desktop-database "$APP_DIR" 2>/dev/null || true
+fi
+# Make the session bus notice the new service override without a re-login.
+if command -v busctl >/dev/null 2>&1; then
+  busctl --user call org.freedesktop.DBus /org/freedesktop/DBus \
+    org.freedesktop.DBus ReloadConfig >/dev/null 2>&1 || true
+fi
+
+echo "Grove installed to $BIN_DIR/grove"
+case ":$PATH:" in
+  *":$BIN_DIR:"*) ;;
+  *) echo "Note: $BIN_DIR is not in your PATH; add it to run 'grove' from a terminal." ;;
+esac
+
+ARCHIVE_MIMES="application/zip application/x-7z-compressed application/x-tar application/gzip application/x-gzip application/x-xz application/x-bzip2 application/vnd.rar application/x-rar-compressed"
+if [ "$SET_DEFAULT" = "1" ]; then
+  xdg-mime default grove.desktop inode/directory
+  for mime in $ARCHIVE_MIMES; do
+    xdg-mime default grove.desktop "$mime" || true
+  done
+  echo "Grove is now the default for folders and browsable archives."
+  echo "Verify: gio mime inode/directory"
+else
+  echo
+  echo "To make Grove your default file manager, run:"
+  echo "  ./install.sh --set-default"
+  echo "or: xdg-mime default grove.desktop inode/directory"
+fi
+echo "Note: if another file manager (e.g. Nautilus) is currently running and"
+echo "holds org.freedesktop.FileManager1, \"Show in Folder\" keeps using it"
+echo "until it exits; Grove then takes over automatically."

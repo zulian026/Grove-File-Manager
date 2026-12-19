@@ -4,6 +4,25 @@ All notable changes to Grove are documented here. Versions before 1.4.1 were
 developed locally and are summarized from the project notes; 1.4.1 is the
 first public release on GitHub.
 
+## [1.4.2] - 2026-12-20
+
+### Added
+- Default file manager integration: CLI arguments (`grove [path|file://URI
+  ...]`, `--help`, `--version`) — folders open directly, files are revealed
+  selected in their parent, archives open in the archive browser, multiple
+  targets open as tabs, missing paths report a clear error.
+- Single-instance forwarding over D-Bus (`io.github.zulian026.Grove`):
+  `xdg-open` and later invocations reuse the running window.
+- `org.freedesktop.FileManager1` service (`ShowFolders`, `ShowItems`,
+  `ShowItemProperties`) for "Show in Folder" from browsers and other apps,
+  with `--dbus-service` activation and automatic takeover when the name is
+  released by another file manager (never stolen).
+- Desktop entry now uses `Exec=grove %U` and declares the archive MIME
+  types Grove can browse; `install.sh` writes an absolute `Exec` path
+  (GIO hides apps whose binary is not in the session `PATH`), installs the
+  FileManager1 service override, and only changes defaults with an explicit
+  `--set-default` flag.
+
 ## [1.4.1] - 2026-12-19
 
 ### Fixed

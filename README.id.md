@@ -178,3 +178,21 @@ bila ada yang gagal. Override Chrome dengan `CHROME=/path/ke/chrome`.
   async folder lama; scheduleV13 jalan sesudah paint pertama.
 - Ukur fixture 12 repo: list_dir lama median 73 ms -> baru 1 ms; badge
   lengkap median 20 ms sesudahnya.
+
+## Integrasi file manager default (v1.4.2)
+- Argumen CLI: `grove [path|file://URI ...]` — folder dibuka langsung, file
+  ditampilkan terseleksi di folder induknya, arsip zip/7z/tar/rar masuk
+  jelajah arsip, banyak target jadi tab, path tidak ada dilaporkan jelas.
+  `--help`/`--version` tersedia.
+- Single-instance via D-Bus `io.github.zulian026.Grove`: invocation kedua
+  (termasuk `xdg-open`) meneruskan target ke jendela yang sudah jalan.
+- Service `org.freedesktop.FileManager1` (`ShowFolders`, `ShowItems`,
+  `ShowItemProperties`) untuk tombol "Show in Folder" browser/aplikasi lain;
+  aktivasi lewat `grove --dbus-service`. Bila nama sedang dipegang file
+  manager lain (mis. Nautilus), Grove menunggu dan mengambil alih begitu
+  bebas — tidak merebut paksa.
+- `assets/grove.desktop` kini `Exec=grove %U` + MimeType folder dan arsip
+  yang bisa dijelajahi. `install.sh` menulis Exec absolut (GIO menyembunyikan
+  aplikasi yang binary-nya tidak ada di PATH sesi), memasang override
+  service ke `~/.local/share/dbus-1/services/`, dan hanya mengubah default
+  bila diberi flag eksplisit `./install.sh --set-default`.

@@ -45,3 +45,4 @@ jobs:
           node tests/menu-harness.mjs
           node tests/timer-harness.mjs
           node tests/visual-harness.mjs
+          node tests/open-targets-harness.mjs

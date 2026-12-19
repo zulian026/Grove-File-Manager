@@ -1,9 +1,10 @@
 [Desktop Entry]
 Type=Application
 Name=Grove
-Comment=File manager
-Exec=grove
+Comment=Fast, lightweight native Linux file manager
+Exec=grove %U
 Icon=grove
 Terminal=false
 Categories=System;FileManager;Utility;
-MimeType=inode/directory;
+MimeType=inode/directory;application/zip;application/x-7z-compressed;application/x-tar;application/gzip;application/x-gzip;application/x-xz;application/x-bzip2;application/vnd.rar;application/x-rar-compressed;
+StartupWMClass=grove
