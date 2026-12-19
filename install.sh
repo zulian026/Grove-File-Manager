@@ -85,6 +85,7 @@ esac
 
 ARCHIVE_MIMES="application/zip application/x-7z-compressed application/x-tar application/gzip application/x-gzip application/x-xz application/x-bzip2 application/vnd.rar application/x-rar-compressed"
 if [ "$SET_DEFAULT" = "1" ]; then
+  mkdir -p "$HOME/.config"
   xdg-mime default grove.desktop inode/directory
   for mime in $ARCHIVE_MIMES; do
     xdg-mime default grove.desktop "$mime" || true
