@@ -131,8 +131,8 @@ Grab the tarball from the
 then:
 
 ```sh
-tar -xzf grove-v1.6.0-linux-x86_64.tar.gz
-cd grove-v1.6.0-linux-x86_64
+tar -xzf grove-v1.6.1-linux-x86_64.tar.gz
+cd grove-v1.6.1-linux-x86_64
 ./install.sh   # installs to ~/.local — no sudo
 ```
 

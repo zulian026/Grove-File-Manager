@@ -4,6 +4,24 @@ All notable changes to Grove are documented here. Versions before 1.4.1 were
 developed locally and are summarized from the project notes; 1.4.1 is the
 first public release on GitHub.
 
+## [1.6.1] - 2026-12-21
+
+### Fixed
+- Portal FileChooser dialog could fail to appear and leave the calling
+  app (e.g. Brave download) frozen waiting forever. Root cause: the
+  D-Bus portal name is registered before the Tauri app is ready, so a
+  request arriving during cold activation (first download while Grove
+  was not running) never created a picker window, and the stuck
+  request blocked the FIFO queue for every later dialog. Requests are
+  now replayed when the app becomes ready.
+- Closing the picker window from outside (compositor close button /
+  Mod+Q) now cancels the request and advances the queue instead of
+  hanging. A watchdog also resolves any request whose window never
+  appears or disappears (cancelled/error response), window-creation
+  failures return an error response, and closing the main window in
+  D-Bus service mode no longer exits the service. Portal requests are
+  logged to the journal (id, kind, app, response).
+
 ## [1.6.0] - 2026-12-20
 
 ### Added

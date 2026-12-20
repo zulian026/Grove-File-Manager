@@ -83,6 +83,10 @@ struct Pending {
     handle: String,
     request: PickerRequest,
     tx: tokio::sync::oneshot::Sender<PickerOutcome>,
+    /// Frontend picker sudah mengambil request ini (jendela benar-benar
+    /// tampil dan JS hidup). Watchdog memakai ini: request yang tidak
+    /// pernah di-ack tidak boleh menggantung pemanggil selamanya.
+    acked: bool,
 }
 
 #[derive(Default)]
@@ -101,9 +105,24 @@ impl PortalState {
         Arc::new(Self { inner: Mutex::new(Inner::default()), app: Mutex::new(None) })
     }
 
-    pub fn set_app(&self, app: AppHandle) {
+    pub fn set_app(self: &Arc<Self>, app: AppHandle) {
         if let Ok(mut slot) = self.app.lock() {
             *slot = Some(app);
+        }
+        // Request bisa masuk sebelum Tauri siap: nama D-Bus portal
+        // didaftarkan di thread integrasi sebelum setup() jalan, jadi
+        // aktivasi dingin (download pertama saat Grove mati) memanggil
+        // OpenFile/SaveFile saat app() masih None. Tanpa replay ini
+        // announce() tidak melakukan apa-apa dan pemanggil (Brave)
+        // menggantung modal selamanya tanpa jendela picker.
+        let waiting = self
+            .inner
+            .lock()
+            .map(|inner| inner.current.is_some())
+            .unwrap_or(false);
+        if waiting {
+            eprintln!("Grove portal: app siap, menampilkan request yang menunggu");
+            self.announce();
         }
     }
 
@@ -112,33 +131,170 @@ impl PortalState {
     }
 
     /// Request yang sedang tampil (untuk frontend yang baru siap).
+    /// Panggilan ini sekaligus ack: jendela picker tampil dan JS hidup.
     pub fn current_request(&self) -> Option<PickerRequest> {
+        self.inner.lock().ok().and_then(|mut inner| {
+            inner.current.as_mut().map(|p| {
+                p.acked = true;
+                p.request.clone()
+            })
+        })
+    }
+
+    pub fn has_pending(&self) -> bool {
         self.inner
             .lock()
-            .ok()
-            .and_then(|inner| inner.current.as_ref().map(|p| p.request.clone()))
+            .map(|inner| inner.current.is_some() || !inner.queue.is_empty())
+            .unwrap_or(false)
     }
 
     /// Masukkan request ke antrean; dialog berikutnya hanya tampil
     /// sesudah yang sekarang dijawab/dibatalkan.
-    async fn submit(&self, handle: String, request: PickerRequest) -> PickerOutcome {
+    async fn submit(
+        self: &Arc<Self>,
+        handle: String,
+        request: PickerRequest,
+    ) -> PickerOutcome {
+        eprintln!(
+            "Grove portal: request #{} {} dari {} masuk",
+            request.id, request.kind, request.app_id
+        );
+        let id = request.id;
         let (tx, rx) = tokio::sync::oneshot::channel();
         let promoted = {
             let mut inner = match self.inner.lock() {
                 Ok(g) => g,
                 Err(_) => return PickerOutcome { response: 2, ..PickerOutcome::cancelled() },
             };
-            inner.queue.push_back(Pending { handle, request, tx });
+            inner.queue.push_back(Pending { handle, request, tx, acked: false });
             promote(&mut inner)
         };
         if promoted {
             self.announce();
+            self.spawn_watchdog(id);
         }
-        rx.await.unwrap_or(PickerOutcome { response: 2, ..PickerOutcome::cancelled() })
+        let outcome =
+            rx.await.unwrap_or(PickerOutcome { response: 2, ..PickerOutcome::cancelled() });
+        eprintln!("Grove portal: request #{id} selesai response={}", outcome.response);
+        outcome
+    }
+
+    /// Pengaman terakhir: request yang sedang tampil wajib berakhir.
+    /// Bila frontend picker tidak pernah ack (jendela gagal dibuat, JS
+    /// mati, app tidak pernah siap), coba tampilkan ulang sekali, lalu
+    /// selesaikan response 2 agar pemanggil tidak freeze selamanya.
+    fn spawn_watchdog(self: &Arc<Self>, id: u64) {
+        let portal = self.clone();
+        // Thread biasa: respond/cancel/window-event tidak selalu berada
+        // di runtime tokio, tokio::spawn di sana akan panic.
+        std::thread::spawn(move || {
+            let mut retried = false;
+            let mut missing_ticks = 0u32;
+            for tick in 0.. {
+                std::thread::sleep(std::time::Duration::from_secs(1));
+                let state = portal.inner.lock().ok().and_then(|inner| {
+                    inner
+                        .current
+                        .as_ref()
+                        .filter(|p| p.request.id == id)
+                        .map(|p| p.acked)
+                });
+                match state {
+                    None => return, // sudah dijawab/dibatalkan
+                    Some(true) => {
+                        // Picker tampil: awasi jendelanya. Hilang tanpa
+                        // CloseRequested (dibunuh compositor) = batal,
+                        // bukan menggantung.
+                        let window_gone = portal
+                            .app()
+                            .map(|app| app.get_webview_window("picker").is_none())
+                            .unwrap_or(false);
+                        if window_gone {
+                            missing_ticks += 1;
+                            if missing_ticks >= 3 {
+                                eprintln!(
+                                    "Grove portal: jendela picker request #{id} hilang, batal"
+                                );
+                                portal.finish_current(id, PickerOutcome::cancelled());
+                                return;
+                            }
+                        } else {
+                            missing_ticks = 0;
+                        }
+                    }
+                    Some(false) => {
+                        if tick == 4 && !retried {
+                            retried = true;
+                            eprintln!(
+                                "Grove portal: request #{id} belum tampil, coba lagi"
+                            );
+                            portal.announce();
+                        }
+                        if tick >= 19 {
+                            eprintln!(
+                                "Grove portal: request #{id} tidak pernah tampil, response 2"
+                            );
+                            portal.finish_current(id, PickerOutcome {
+                                response: 2,
+                                ..PickerOutcome::cancelled()
+                            });
+                            return;
+                        }
+                    }
+                }
+            }
+        });
+    }
+
+    /// Selesaikan request current tertentu (watchdog / jendela ditutup /
+    /// gagal buat jendela) dan lanjutkan antrean.
+    pub fn finish_current(self: &Arc<Self>, id: u64, outcome: PickerOutcome) -> bool {
+        let promoted = {
+            let mut inner = match self.inner.lock() {
+                Ok(g) => g,
+                Err(_) => return false,
+            };
+            if inner.current.as_ref().map(|p| p.request.id) != Some(id) {
+                return false;
+            }
+            if let Some(pending) = inner.current.take() {
+                let _ = pending.tx.send(outcome);
+            }
+            promote(&mut inner)
+        };
+        if promoted {
+            self.announce();
+            if let Some(next) = self.current_id() {
+                self.spawn_watchdog(next);
+            }
+        } else {
+            self.maybe_hide();
+        }
+        true
+    }
+
+    fn current_id(&self) -> Option<u64> {
+        self.inner
+            .lock()
+            .ok()
+            .and_then(|inner| inner.current.as_ref().map(|p| p.request.id))
+    }
+
+    /// Jendela picker ditutup dari luar (tombol X compositor / Mod+Q):
+    /// batalkan request yang tampil dan lanjutkan antrean. Tanpa ini
+    /// antrean macet selamanya dan semua dialog berikutnya freeze.
+    pub fn picker_window_closed(self: &Arc<Self>) {
+        if let Some(id) = self.current_id() {
+            eprintln!("Grove portal: jendela picker ditutup, request #{id} batal");
+            // finish_current akan announce request berikutnya; jendela
+            // lama mungkin masih proses destroy, jadi announce diulang
+            // watchdog request berikutnya bila perlu.
+            self.finish_current(id, PickerOutcome::cancelled());
+        }
     }
 
     /// Jawaban dari frontend (command picker_respond).
-    pub fn respond(&self, id: u64, outcome: PickerOutcome) -> bool {
+    pub fn respond(self: &Arc<Self>, id: u64, outcome: PickerOutcome) -> bool {
         let (done, promoted) = {
             let mut inner = match self.inner.lock() {
                 Ok(g) => g,
@@ -155,6 +311,9 @@ impl PortalState {
         };
         if promoted {
             self.announce();
+            if let Some(next) = self.current_id() {
+                self.spawn_watchdog(next);
+            }
         } else {
             self.maybe_hide();
         }
@@ -163,7 +322,7 @@ impl PortalState {
 
     /// Request.Close() dari portal: batalkan dialog handle itu,
     /// baik yang sedang tampil maupun yang masih antre.
-    pub fn cancel_handle(&self, handle: &str) {
+    pub fn cancel_handle(self: &Arc<Self>, handle: &str) {
         let (was_current, promoted, cancelled_id) = {
             let mut inner = match self.inner.lock() {
                 Ok(g) => g,
@@ -189,6 +348,9 @@ impl PortalState {
             }
             if promoted {
                 self.announce();
+                if let Some(next) = self.current_id() {
+                    self.spawn_watchdog(next);
+                }
             } else {
                 self.maybe_hide();
             }
@@ -200,33 +362,70 @@ impl PortalState {
     /// picker: siklus hide/show jendela utama di Wayland terbukti bisa
     /// membuat jendela tidak muncul lagi. Operasi jendela dijalankan di
     /// main thread tanpa memblokir balasan D-Bus.
-    fn announce(&self) {
-        if let Some(app) = self.app() {
-            let _ = app.emit("picker-request", ());
-            let app2 = app.clone();
-            let _ = app.run_on_main_thread(move || {
-                if let Some(window) = app2.get_webview_window("picker") {
-                    let _ = window.show();
-                    let _ = window.unminimize();
-                    let _ = window.set_focus();
+    fn announce(self: &Arc<Self>) {
+        let Some(app) = self.app() else {
+            // Tauri belum siap (aktivasi dingin); set_app() akan
+            // me-replay announce begitu app terdaftar.
+            eprintln!("Grove portal: app belum siap, request menunggu");
+            return;
+        };
+        let (id, title) = self
+            .inner
+            .lock()
+            .ok()
+            .and_then(|inner| {
+                inner
+                    .current
+                    .as_ref()
+                    .map(|p| (p.request.id, p.request.title.clone()))
+            })
+            .unwrap_or((0, String::new()));
+        let _ = app.emit("picker-request", ());
+        let app2 = app.clone();
+        let portal = self.clone();
+        let _ = app.run_on_main_thread(move || {
+            if let Some(window) = app2.get_webview_window("picker") {
+                let _ = window.show();
+                let _ = window.unminimize();
+                let _ = window.set_focus();
+            } else {
+                // Judul khas sejak awal agar window-rule floating
+                // compositor langsung cocok, tidak menunggu JS.
+                let window_title = if title.is_empty() {
+                    "Grove — Choose file".to_string()
                 } else {
-                    let built = tauri::WebviewWindowBuilder::new(
-                        &app2,
-                        "picker",
-                        tauri::WebviewUrl::App("index.html?picker=1".into()),
-                    )
-                    .title("Grove — Choose file")
-                    .inner_size(960.0, 620.0)
-                    .min_inner_size(720.0, 500.0)
-                    .center()
-                    .resizable(true)
-                    .build();
-                    if let Err(e) = built {
+                    format!("Grove — {title}")
+                };
+                let built = tauri::WebviewWindowBuilder::new(
+                    &app2,
+                    "picker",
+                    tauri::WebviewUrl::App("index.html?picker=1".into()),
+                )
+                .title(window_title)
+                .inner_size(960.0, 620.0)
+                .min_inner_size(720.0, 500.0)
+                .center()
+                .resizable(true)
+                .build();
+                match built {
+                    Ok(window) => {
+                        let _ = window.show();
+                        let _ = window.set_focus();
+                    }
+                    Err(e) => {
+                        // Gagal buat jendela tidak boleh menggantung
+                        // pemanggil: selesaikan response 2.
                         eprintln!("Grove portal: jendela picker gagal dibuat: {e}");
+                        if id != 0 {
+                            portal.finish_current(id, PickerOutcome {
+                                response: 2,
+                                ..PickerOutcome::cancelled()
+                            });
+                        }
                     }
                 }
-            });
-        }
+            }
+        });
     }
 
     fn maybe_hide(&self) {
@@ -563,5 +762,92 @@ mod tests {
         let (response, results) = outcome_to_results(PickerOutcome::cancelled());
         assert_eq!(response, 1);
         assert!(results.is_empty());
+    }
+
+    fn request(kind: &str) -> PickerRequest {
+        parse_request(kind, "test.app", "Save", &HashMap::new())
+    }
+
+    #[test]
+    fn window_closed_cancels_and_promotes_queue() {
+        // Regresi freeze Brave: request pertama menggantung (mis. jendela
+        // ditutup dari luar) tidak boleh memblokir request berikutnya.
+        let portal = PortalState::new();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let p1 = portal.clone();
+            let first = tokio::spawn(async move {
+                p1.submit("/req/1".into(), request("save")).await
+            });
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            let p2 = portal.clone();
+            let second = tokio::spawn(async move {
+                p2.submit("/req/2".into(), request("save")).await
+            });
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            assert!(portal.has_pending());
+            // Jendela picker ditutup user dari luar.
+            portal.picker_window_closed();
+            let outcome = tokio::time::timeout(
+                std::time::Duration::from_secs(2),
+                first,
+            )
+            .await
+            .expect("request pertama harus selesai")
+            .unwrap();
+            assert_eq!(outcome.response, 1);
+            // Request kedua kini current; jawab normal.
+            let id = portal.current_id().expect("request kedua terpromosi");
+            assert!(portal.respond(id, PickerOutcome {
+                response: 0,
+                paths: vec!["/tmp/x".into()],
+                choices: Vec::new(),
+                current_filter: None,
+            }));
+            let outcome = tokio::time::timeout(
+                std::time::Duration::from_secs(2),
+                second,
+            )
+            .await
+            .expect("request kedua harus selesai")
+            .unwrap();
+            assert_eq!(outcome.response, 0);
+            assert!(!portal.has_pending());
+        });
+    }
+
+    #[test]
+    fn cancel_queued_and_wrong_id_finish() {
+        let portal = PortalState::new();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let p1 = portal.clone();
+            let first = tokio::spawn(async move {
+                p1.submit("/req/1".into(), request("open")).await
+            });
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            let p2 = portal.clone();
+            let second = tokio::spawn(async move {
+                p2.submit("/req/2".into(), request("open")).await
+            });
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            // Close request yang masih antre: selesai batal, current utuh.
+            portal.cancel_handle("/req/2");
+            let outcome = second.await.unwrap();
+            assert_eq!(outcome.response, 1);
+            assert!(portal.has_pending());
+            // finish_current id salah tidak menyentuh current.
+            assert!(!portal.finish_current(999_999, PickerOutcome::cancelled()));
+            assert!(portal.has_pending());
+            portal.cancel_handle("/req/1");
+            assert_eq!(first.await.unwrap().response, 1);
+            assert!(!portal.has_pending());
+        });
     }
 }

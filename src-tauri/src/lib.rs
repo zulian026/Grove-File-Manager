@@ -8441,11 +8441,25 @@ pub fn run() {
         integration_state.enqueue(actions, errors, false);
     }
     let setup_state = integration_state.clone();
-    tauri::Builder::default()
+    let window_state = integration_state.clone();
+    let app = tauri::Builder::default()
+        .on_window_event(move |window, event| {
+            // Picker ditutup dari luar (tombol X / Mod+Q): batalkan
+            // request portal yang tampil dan lanjutkan antrean, jangan
+            // biarkan pemanggil (Brave) freeze menunggu selamanya.
+            // Hanya CloseRequested: Destroyed menyusul sesudahnya dan
+            // akan membatalkan request berikutnya yang baru dipromosikan.
+            // Jendela hilang tanpa CloseRequested ditangkap watchdog.
+            if window.label() == "picker"
+                && matches!(event, tauri::WindowEvent::CloseRequested { .. })
+            {
+                window_state.portal.picker_window_closed();
+            }
+        })
         .manage(TransferState {
             cancels: Arc::new(Mutex::new(HashMap::new())),
         })
-        .manage(integration_state)
+        .manage(integration_state.clone())
         .setup(move |app| {
             setup_state.set_app(app.handle().clone());
             // Mode service D-Bus: jendela baru tampil saat Show* pertama.
@@ -8557,8 +8571,20 @@ pub fn run() {
             take_picker_request,
             picker_respond
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running Grove");
+        .build(tauri::generate_context!())
+        .expect("error while building Grove");
+    let exit_state = integration_state.clone();
+    app.run(move |_app, event| {
+        // Mode service D-Bus: menutup jendela utama bukan berarti
+        // keluar — Grove tetap memegang nama portal/FileManager1.
+        // Di mode biasa pun jangan keluar selagi request picker
+        // menunggu, agar pemanggil tidak ditinggal menggantung.
+        if let tauri::RunEvent::ExitRequested { api, .. } = event {
+            if exit_state.dbus_service || exit_state.portal.has_pending() {
+                api.prevent_exit();
+            }
+        }
+    });
 }
 
 #[cfg(test)]
