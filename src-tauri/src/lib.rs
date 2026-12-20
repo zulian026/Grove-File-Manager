@@ -62,6 +62,24 @@ struct Mount {
     avail: u64,
 }
 
+/// Partisi/drive filesystem nyata untuk sidebar LOCATIONS (v1.6.0):
+/// internal HDD/SSD + removable, termasuk yang belum ter-mount.
+#[derive(Serialize, Clone)]
+struct Drive {
+    device: String,
+    name: String,
+    label: Option<String>,
+    size: u64,
+    fstype: String,
+    mountpoint: Option<String>,
+    removable: bool,
+    rotational: bool,
+    read_only: bool,
+    model: Option<String>,
+    total: u64,
+    avail: u64,
+}
+
 #[derive(Serialize)]
 struct HomeInfo {
     home: String,
@@ -3224,6 +3242,359 @@ fn eject_mount(path: String) -> Result<String, String> {
     }
 }
 
+// ---------- v1.6.0: drives (HDD internal + removable) ----------
+// Sumber daftar: `lsblk --json` (util-linux, selalu ada di Linux desktop),
+// mount/unmount/eject lewat udisksctl (polkit user, tanpa sudo). Partisi
+// sistem (EFI, MSR, swap, recovery, root/home) disembunyikan: yang tampil
+// hanya filesystem yang relevan untuk file user, termasuk yang belum
+// ter-mount — HDD internal yang tidak ada di fstab sebelumnya tidak
+// pernah tampil sama sekali di Grove.
+
+const DRIVE_FILESYSTEMS: &[&str] = &[
+    "ntfs", "ntfs3", "vfat", "exfat", "ext2", "ext3", "ext4", "btrfs", "xfs",
+    "f2fs", "hfsplus", "apfs", "udf", "iso9660", "crypto_LUKS",
+];
+
+fn is_system_mountpoint(mp: &str) -> bool {
+    mp == "/"
+        || mp == "/home"
+        || mp.starts_with("/boot")
+        || mp.starts_with("/efi")
+        || mp.starts_with("/var/")
+        || mp.starts_with("/usr")
+        || mp.starts_with("/etc")
+        || mp.starts_with("/root")
+        || mp.starts_with("/srv")
+        || mp.starts_with("/opt")
+        || mp.starts_with("/snap")
+        || mp.starts_with("/nix")
+}
+
+fn drive_display_name(label: Option<&str>, size: u64) -> String {
+    if let Some(l) = label.map(str::trim).filter(|l| !l.is_empty()) {
+        return l.to_string();
+    }
+    // Gaya gio/Nautilus untuk volume tanpa label: "118 GB Volume".
+    let gb = (size as f64 / 1_000_000_000.0).round();
+    if size >= 1_000_000_000 {
+        format!("{} GB Volume", gb as u64)
+    } else {
+        format!("{} MB Volume", (size as f64 / 1_000_000.0).round() as u64)
+    }
+}
+
+#[derive(Clone, Default)]
+struct DriveParent {
+    model: Option<String>,
+    tran: Option<String>,
+    rota: bool,
+    hotplug: bool,
+    rm: bool,
+}
+
+fn parse_lsblk_drives(text: &str) -> Vec<Drive> {
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(text) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    if let Some(devs) = v.get("blockdevices").and_then(|d| d.as_array()) {
+        for d in devs {
+            walk_block_device(d, &DriveParent::default(), &mut out);
+        }
+    }
+    // Internal dulu (HDD/SSD tetap), lalu removable; dalam grup urut nama.
+    out.sort_by(|a, b| {
+        a.removable
+            .cmp(&b.removable)
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+            .then_with(|| a.device.cmp(&b.device))
+    });
+    out
+}
+
+fn walk_block_device(
+    node: &serde_json::Value,
+    parent: &DriveParent,
+    out: &mut Vec<Drive>,
+) {
+    let get_str = |k: &str| node.get(k).and_then(|x| x.as_str()).map(str::to_string);
+    let get_bool = |k: &str| node.get(k).and_then(|x| x.as_bool()).unwrap_or(false);
+    let ty = get_str("type").unwrap_or_default();
+    let mut ctx = parent.clone();
+    if ty == "disk" {
+        ctx.model = get_str("model").map(|m| m.trim().to_string()).filter(|m| !m.is_empty());
+        ctx.tran = get_str("tran");
+        ctx.rota = get_bool("rota");
+        ctx.hotplug = get_bool("hotplug");
+        ctx.rm = get_bool("rm");
+    }
+    if ty == "part" || ty == "disk" || ty == "crypt" {
+        if let Some(d) = drive_from_node(node, &ctx) {
+            out.push(d);
+        }
+    }
+    if let Some(children) = node.get("children").and_then(|c| c.as_array()) {
+        for c in children {
+            walk_block_device(c, &ctx, out);
+        }
+    }
+}
+
+fn drive_from_node(node: &serde_json::Value, ctx: &DriveParent) -> Option<Drive> {
+    let get_str = |k: &str| node.get(k).and_then(|x| x.as_str()).map(str::to_string);
+    let get_bool = |k: &str| node.get(k).and_then(|x| x.as_bool()).unwrap_or(false);
+    let fstype = get_str("fstype")?;
+    if !DRIVE_FILESYSTEMS.contains(&fstype.as_str()) {
+        return None; // swap, tanpa filesystem (MSR), raid member, dll.
+    }
+    let size = node.get("size").and_then(|x| x.as_u64()).unwrap_or(0);
+    if size < 100_000_000 {
+        return None; // partisi kecil sistem
+    }
+    let parttype = get_str("parttypename").unwrap_or_default().to_lowercase();
+    if parttype.contains("efi") || parttype.contains("recovery") {
+        return None;
+    }
+    let label = get_str("label").filter(|l| !l.trim().is_empty());
+    if label
+        .as_deref()
+        .map(|l| l.eq_ignore_ascii_case("recovery"))
+        .unwrap_or(false)
+    {
+        return None;
+    }
+    let mountpoints: Vec<String> = node
+        .get("mountpoints")
+        .and_then(|m| m.as_array())
+        .map(|a| {
+            a.iter()
+                .filter_map(|x| x.as_str().map(str::to_string))
+                .filter(|m| !m.is_empty() && m != "[SWAP]")
+                .collect()
+        })
+        .unwrap_or_default();
+    // Root/home adalah "Local disk", bukan drive terpisah di sidebar.
+    if mountpoints.iter().any(|m| m == "/" || m == "/home") {
+        return None;
+    }
+    let mountpoint = mountpoints
+        .iter()
+        .find(|m| {
+            m.starts_with("/run/media/") || m.starts_with("/media/") || m.starts_with("/mnt")
+        })
+        .cloned()
+        .or_else(|| mountpoints.iter().find(|m| !is_system_mountpoint(m)).cloned());
+    if !mountpoints.is_empty() && mountpoint.is_none() {
+        return None; // hanya ter-mount di lokasi sistem (mis. /boot)
+    }
+    let device = get_str("path")
+        .or_else(|| get_str("name").map(|n| format!("/dev/{}", n)))?;
+    let removable = ctx.rm
+        || ctx.hotplug
+        || get_bool("hotplug")
+        || get_bool("rm")
+        || ctx.tran.as_deref() == Some("usb");
+    let (total, avail) = match &mountpoint {
+        Some(mp) => {
+            let (t, _u, a) = disk_space(Path::new(mp));
+            (t, a)
+        }
+        None => (0, 0),
+    };
+    Some(Drive {
+        name: drive_display_name(label.as_deref(), size),
+        device,
+        label,
+        size,
+        fstype,
+        mountpoint,
+        removable,
+        rotational: ctx.rota || get_bool("rota"),
+        read_only: get_bool("ro"),
+        model: ctx.model.clone(),
+        total,
+        avail,
+    })
+}
+
+fn list_drives_inner() -> Vec<Drive> {
+    let out = Command::new("lsblk")
+        .args([
+            "--json", "-b", "-o",
+            "NAME,PATH,TYPE,SIZE,FSTYPE,LABEL,MOUNTPOINTS,MODEL,ROTA,TRAN,HOTPLUG,RM,RO,PARTTYPENAME",
+        ])
+        .output();
+    match out {
+        Ok(out) if out.status.success() => {
+            parse_lsblk_drives(&String::from_utf8_lossy(&out.stdout))
+        }
+        _ => Vec::new(),
+    }
+}
+
+#[tauri::command]
+async fn list_drives() -> Vec<Drive> {
+    tauri::async_runtime::spawn_blocking(list_drives_inner)
+        .await
+        .unwrap_or_default()
+}
+
+/// Hanya device yang benar-benar ada di daftar drive Grove yang boleh
+/// di-mount/unmount/eject — frontend tidak bisa menunjuk device sembarang.
+fn known_drive(device: &str) -> Result<Drive, String> {
+    list_drives_inner()
+        .into_iter()
+        .find(|d| d.device == device)
+        .ok_or_else(|| format!("Drive {} tidak ditemukan", device))
+}
+
+fn humanize_udisks_error(what: &str, out: &std::process::Output) -> String {
+    let text = format!(
+        "{} {}",
+        String::from_utf8_lossy(&out.stderr),
+        String::from_utf8_lossy(&out.stdout)
+    )
+    .to_lowercase();
+    if text.contains("not authorized") || text.contains("interactive authentication") {
+        return format!(
+            "{} ditolak: butuh otorisasi administrator (polkit) dan tidak ada agen otorisasi yang menjawab.",
+            what
+        );
+    }
+    if text.contains("busy") || text.contains("in use") || text.contains("target is busy") {
+        return format!(
+            "{} gagal: drive sedang dipakai aplikasi lain. Tutup file/folder dari drive itu lalu coba lagi.",
+            what
+        );
+    }
+    if text.contains("already mounted") {
+        return format!("{}: drive sudah ter-mount.", what);
+    }
+    if text.contains("not mounted") {
+        return format!("{}: drive belum ter-mount.", what);
+    }
+    if text.contains("unknown filesystem") || text.contains("no such") && text.contains("filesystem") {
+        return format!(
+            "{} gagal: filesystem tidak dikenali sistem (driver belum terpasang?).",
+            what
+        );
+    }
+    command_error(&format!("udisksctl {}", what.to_lowercase()), out)
+}
+
+/// "Mounted /dev/sda2 at /run/media/zyan/New Volume" -> mountpoint.
+fn parse_udisks_mount_output(text: &str) -> Option<String> {
+    let line = text.lines().find(|l| l.contains(" at "))?;
+    let mp = line.rsplit(" at ").next()?.trim().trim_end_matches('.');
+    if mp.starts_with('/') {
+        Some(mp.to_string())
+    } else {
+        None
+    }
+}
+
+fn mount_drive_inner(device: &str) -> Result<String, String> {
+    let drive = known_drive(device)?;
+    if let Some(mp) = drive.mountpoint {
+        return Ok(mp);
+    }
+    let out = Command::new("udisksctl")
+        .args(["mount", "-b", device])
+        .output()
+        .map_err(|e| format!("udisksctl tidak bisa dijalankan: {}", e))?;
+    if !out.status.success() {
+        return Err(humanize_udisks_error("Mount", &out));
+    }
+    if let Some(mp) = parse_udisks_mount_output(&String::from_utf8_lossy(&out.stdout)) {
+        return Ok(mp);
+    }
+    // Fallback: tanya ulang daftar drive.
+    known_drive(device)?
+        .mountpoint
+        .ok_or_else(|| "Mount berhasil tetapi mountpoint tidak ditemukan".to_string())
+}
+
+#[tauri::command]
+async fn mount_drive(device: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || mount_drive_inner(&device))
+        .await
+        .unwrap_or_else(|e| Err(e.to_string()))
+}
+
+fn unmount_drive_inner(device: &str) -> Result<String, String> {
+    let drive = known_drive(device)?;
+    if drive.mountpoint.is_none() {
+        return Ok(format!("{} sudah tidak ter-mount", drive.name));
+    }
+    let out = Command::new("udisksctl")
+        .args(["unmount", "-b", device])
+        .output()
+        .map_err(|e| format!("udisksctl tidak bisa dijalankan: {}", e))?;
+    if out.status.success() {
+        Ok(format!("{} di-unmount", drive.name))
+    } else {
+        Err(humanize_udisks_error("Unmount", &out))
+    }
+}
+
+#[tauri::command]
+async fn unmount_drive(device: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || unmount_drive_inner(&device))
+        .await
+        .unwrap_or_else(|e| Err(e.to_string()))
+}
+
+/// /dev/sda2 -> /dev/sda, /dev/nvme0n1p2 -> /dev/nvme0n1, /dev/mmcblk0p1 -> /dev/mmcblk0
+fn parent_disk_device(device: &str) -> String {
+    let name = device.rsplit('/').next().unwrap_or(device);
+    let base = if let Some(idx) = name.rfind('p') {
+        // nvme0n1p2 / mmcblk0p1: 'p' sesudah digit, sisa sesudahnya digit semua
+        let (head, tail) = name.split_at(idx);
+        if head.chars().last().map(|c| c.is_ascii_digit()).unwrap_or(false)
+            && tail[1..].chars().all(|c| c.is_ascii_digit())
+            && tail.len() > 1
+            && (head.starts_with("nvme") || head.starts_with("mmcblk") || head.starts_with("loop"))
+        {
+            head.to_string()
+        } else {
+            name.trim_end_matches(|c: char| c.is_ascii_digit()).to_string()
+        }
+    } else {
+        name.trim_end_matches(|c: char| c.is_ascii_digit()).to_string()
+    };
+    format!("/dev/{}", base)
+}
+
+fn eject_drive_inner(device: &str) -> Result<String, String> {
+    let drive = known_drive(device)?;
+    if !drive.removable {
+        return Err(format!(
+            "{} adalah drive internal; gunakan Unmount, bukan Eject.",
+            drive.name
+        ));
+    }
+    if drive.mountpoint.is_some() {
+        unmount_drive_inner(device)?;
+    }
+    let parent = parent_disk_device(device);
+    let out = Command::new("udisksctl")
+        .args(["power-off", "-b", &parent])
+        .output()
+        .map_err(|e| format!("udisksctl tidak bisa dijalankan: {}", e))?;
+    if out.status.success() {
+        Ok(format!("{} dikeluarkan; aman dicabut", drive.name))
+    } else {
+        Err(humanize_udisks_error("Eject", &out))
+    }
+}
+
+#[tauri::command]
+async fn eject_drive(device: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || eject_drive_inner(&device))
+        .await
+        .unwrap_or_else(|e| Err(e.to_string()))
+}
+
 // ---------- path bar: resolve / complete / signature ----------
 #[tauri::command]
 fn resolve_path(input: String, cwd: String) -> Result<String, String> {
@@ -3371,6 +3742,10 @@ fn trash_dirs() -> (PathBuf, PathBuf) {
 }
 
 fn trash_info_content(original: &Path) -> String {
+    trash_info_content_for(&original.to_string_lossy())
+}
+
+fn trash_info_content_for(original_display: &str) -> String {
     // DeletionDate local time via `date` to avoid chrono dependency
     let date = Command::new("date")
         .arg("+%Y-%m-%dT%H:%M:%S")
@@ -3379,13 +3754,110 @@ fn trash_info_content(original: &Path) -> String {
         .unwrap_or_default();
     format!(
         "[Trash Info]\nPath={}\nDeletionDate={}\n",
-        percent_encode(&original.to_string_lossy()),
+        percent_encode(original_display),
         date
     )
 }
 
+fn current_uid() -> u32 {
+    if let Ok(text) = fs::read_to_string("/proc/self/status") {
+        for line in text.lines() {
+            if let Some(rest) = line.strip_prefix("Uid:") {
+                if let Some(first) = rest.split_whitespace().next() {
+                    if let Ok(uid) = first.parse() {
+                        return uid;
+                    }
+                }
+            }
+        }
+    }
+    1000
+}
+
+/// Mountpoint terpanjang yang memuat path, dari isi /proc/mounts.
+/// Path di /proc/mounts ter-escape oktal (spasi = \040).
+fn mount_root_from_mounts(mounts_text: &str, path: &Path) -> Option<PathBuf> {
+    let mut best: Option<PathBuf> = None;
+    for line in mounts_text.lines() {
+        let mut cols = line.split_whitespace();
+        let _source = cols.next()?;
+        let Some(mp_raw) = cols.next() else { continue };
+        let mp = mp_raw
+            .replace("\\040", " ")
+            .replace("\\011", "\t")
+            .replace("\\012", "\n")
+            .replace("\\134", "\\");
+        let mp_path = PathBuf::from(&mp);
+        if path == mp_path || path.starts_with(&mp_path) {
+            if best
+                .as_ref()
+                .map(|b| mp.len() > b.to_string_lossy().len())
+                .unwrap_or(true)
+            {
+                best = Some(mp_path);
+            }
+        }
+    }
+    best
+}
+
+fn mount_root_of(path: &Path) -> Option<PathBuf> {
+    let text = fs::read_to_string("/proc/mounts").ok()?;
+    mount_root_from_mounts(&text, path)
+}
+
+/// Trash freedesktop per-drive: file di drive lain masuk
+/// <mount>/.Trash-<uid>/{files,info} dengan Path= relatif terhadap root
+/// mount (spesifikasi freedesktop), bukan disalin lintas filesystem ke
+/// trash home. Bila folder itu tidak bisa dibuat (read-only), fallback
+/// ke trash home agar operasi tetap jalan.
+fn trash_target_for(src: &Path) -> (PathBuf, PathBuf, String) {
+    let home_trash = trash_dirs();
+    let Some(root) = mount_root_of(src) else {
+        return (home_trash.0, home_trash.1, src.to_string_lossy().into_owned());
+    };
+    // Filesystem yang sama dengan home (termasuk root) -> trash home,
+    // rename tetap satu filesystem. Drive lain -> trash per-drive.
+    let root_str = root.to_string_lossy();
+    let user_drive_mount = root_str.starts_with("/run/media/")
+        || root_str.starts_with("/media/")
+        || root_str.starts_with("/mnt/");
+    if !user_drive_mount
+        || mount_root_of(&home_dir()).as_deref() == Some(root.as_path())
+    {
+        return (home_trash.0, home_trash.1, src.to_string_lossy().into_owned());
+    }
+    let base = root.join(format!(".Trash-{}", current_uid()));
+    let files = base.join("files");
+    let info = base.join("info");
+    if fs::create_dir_all(&files).is_ok() && fs::create_dir_all(&info).is_ok() {
+        let rel = src
+            .strip_prefix(&root)
+            .map(|r| r.to_string_lossy().into_owned())
+            .unwrap_or_else(|_| src.to_string_lossy().into_owned());
+        (files, info, rel)
+    } else {
+        (home_trash.0, home_trash.1, src.to_string_lossy().into_owned())
+    }
+}
+
+/// Semua trash yang terlihat: home + .Trash-<uid> di drive ter-mount.
+fn all_trash_dirs() -> Vec<(PathBuf, PathBuf)> {
+    let mut out = vec![trash_dirs()];
+    for d in list_drives_inner() {
+        if let Some(mp) = d.mountpoint {
+            let base = Path::new(&mp).join(format!(".Trash-{}", current_uid()));
+            let pair = (base.join("files"), base.join("info"));
+            if pair.0.is_dir() && !out.contains(&pair) {
+                out.push(pair);
+            }
+        }
+    }
+    out
+}
+
 fn trash_one(src: &Path) -> Result<PathBuf, String> {
-    let (files, info) = trash_dirs();
+    let (files, info, original_display) = trash_target_for(src);
     fs::create_dir_all(&files).map_err(|e| e.to_string())?;
     fs::create_dir_all(&info).map_err(|e| e.to_string())?;
     let name = src
@@ -3419,7 +3891,7 @@ fn trash_one(src: &Path) -> Result<PathBuf, String> {
         "{}.trashinfo",
         dest.file_name().unwrap().to_string_lossy()
     ));
-    fs::write(&info_path, trash_info_content(src)).map_err(|e| e.to_string())?;
+    fs::write(&info_path, trash_info_content_for(&original_display)).map_err(|e| e.to_string())?;
     if fs::rename(src, &dest).is_err() {
         copy_recursive(src, &dest)?;
         remove_any(src)?;
@@ -3442,12 +3914,16 @@ fn trash_paths(paths: Vec<String>) -> Result<Vec<TrashResult>, String> {
 
 #[tauri::command]
 fn list_trash() -> Vec<Entry> {
-    let (files, _) = trash_dirs();
     let mut out = Vec::new();
-    if let Ok(rd) = fs::read_dir(&files) {
-        for e in rd.flatten() {
-            if let Some(en) = entry_of(&e.path()) {
-                out.push(en);
+    let mut seen = std::collections::HashSet::new();
+    for (files, _) in all_trash_dirs() {
+        if let Ok(rd) = fs::read_dir(&files) {
+            for e in rd.flatten() {
+                if seen.insert(e.path()) {
+                    if let Some(en) = entry_of(&e.path()) {
+                        out.push(en);
+                    }
+                }
             }
         }
     }
@@ -3456,6 +3932,12 @@ fn list_trash() -> Vec<Entry> {
 
 fn trash_original(trash_name: &str) -> Option<PathBuf> {
     let (_, info) = trash_dirs();
+    trash_original_in(&info, trash_name, None)
+}
+
+/// Info trash dicari di folder info sejajar item-nya; Path= relatif
+/// (trash per-drive) diselesaikan terhadap root mount drive itu.
+fn trash_original_in(info: &Path, trash_name: &str, mount_root: Option<&Path>) -> Option<PathBuf> {
     let text = fs::read_to_string(info.join(format!("{}.trashinfo", trash_name))).ok()?;
     for line in text.lines() {
         if let Some(rest) = line.strip_prefix("Path=") {
@@ -3463,6 +3945,8 @@ fn trash_original(trash_name: &str) -> Option<PathBuf> {
             let p = PathBuf::from(&decoded);
             return Some(if p.is_absolute() {
                 p
+            } else if let Some(root) = mount_root {
+                root.join(p)
             } else {
                 home_dir().join(p)
             });
@@ -3471,9 +3955,30 @@ fn trash_original(trash_name: &str) -> Option<PathBuf> {
     None
 }
 
+fn trash_info_dir_for_item(src: &Path) -> (PathBuf, Option<PathBuf>) {
+    // <root>/.Trash-<uid>/files/<item> -> info sejajar, root = <root>
+    if let Some(files_dir) = src.parent() {
+        if files_dir.file_name().map(|n| n == "files").unwrap_or(false) {
+            if let Some(base) = files_dir.parent() {
+                let info = base.join("info");
+                let mount_root = if base
+                    .file_name()
+                    .map(|n| n.to_string_lossy().starts_with(".Trash-"))
+                    .unwrap_or(false)
+                {
+                    base.parent().map(|p| p.to_path_buf())
+                } else {
+                    None
+                };
+                return (info, mount_root);
+            }
+        }
+    }
+    (trash_dirs().1, None)
+}
+
 #[tauri::command]
 fn restore_trash(paths: Vec<String>) -> Result<Vec<String>, String> {
-    let (_, info) = trash_dirs();
     let mut done = Vec::new();
     for p in &paths {
         let src = PathBuf::from(p);
@@ -3482,8 +3987,9 @@ fn restore_trash(paths: Vec<String>) -> Result<Vec<String>, String> {
             .ok_or("Path tidak valid")?
             .to_string_lossy()
             .into_owned();
-        let original =
-            trash_original(&name).ok_or_else(|| format!("Info trash {} tidak ditemukan", name))?;
+        let (info, mount_root) = trash_info_dir_for_item(&src);
+        let original = trash_original_in(&info, &name, mount_root.as_deref())
+            .ok_or_else(|| format!("Info trash {} tidak ditemukan", name))?;
         if let Some(parent) = original.parent() {
             let _ = fs::create_dir_all(parent);
         }
@@ -3550,8 +4056,13 @@ fn empty_trash_with(
 
 #[tauri::command]
 fn empty_trash() -> DeleteReport {
-    let (files, info) = trash_dirs();
-    empty_trash_in(&files, &info)
+    let mut total = DeleteReport { deleted: 0, failures: Vec::new() };
+    for (files, info) in all_trash_dirs() {
+        let r = empty_trash_in(&files, &info);
+        total.deleted += r.deleted;
+        total.failures.extend(r.failures);
+    }
+    total
 }
 
 // ---------- v1.2.0: thumbnails ----------
@@ -7992,6 +8503,10 @@ pub fn run() {
             open_editor,
             run_executable,
             eject_mount,
+            list_drives,
+            mount_drive,
+            unmount_drive,
+            eject_drive,
             resolve_path,
             complete_path,
             dir_signature,
@@ -9063,5 +9578,73 @@ Modified = 2026-12-18 09:00:00
         // Folder tidak ada → string kosong (perilaku lama dipertahankan).
         assert_eq!(dir_signature_of(&base.join("tidak-ada")), "");
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn parse_lsblk_drives_hides_system_shows_hdd() {
+        // Bentuk nyata laptop: HDD SATA 1TB 2 partisi NTFS belum mount,
+        // NVMe root btrfs + /boot vfat, loop waydroid, zram swap, USB.
+        let json = r#"{"blockdevices":[
+          {"name":"loop0","path":"/dev/loop0","type":"loop","size":2582528000,"fstype":"ext4","label":"/","mountpoints":["/var/lib/waydroid/rootfs"],"rota":false,"hotplug":false,"rm":false,"ro":true},
+          {"name":"sda","path":"/dev/sda","type":"disk","size":1000204886016,"fstype":null,"label":null,"mountpoints":[],"model":"WDC WD10SPZX-80Z10T2","rota":true,"tran":"sata","hotplug":false,"rm":false,"ro":false,"children":[
+            {"name":"sda1","path":"/dev/sda1","type":"part","size":16777216,"fstype":null,"label":null,"mountpoints":[],"rota":true,"parttypename":"Microsoft reserved"},
+            {"name":"sda2","path":"/dev/sda2","type":"part","size":882325323776,"fstype":"ntfs","label":"New Volume","mountpoints":[],"rota":true,"parttypename":"Microsoft basic data"},
+            {"name":"sda3","path":"/dev/sda3","type":"part","size":117860990976,"fstype":"ntfs","label":null,"mountpoints":[],"rota":true,"parttypename":"Microsoft basic data"}
+          ]},
+          {"name":"zram0","path":"/dev/zram0","type":"disk","size":6150946816,"fstype":"swap","label":"zram0","mountpoints":["[SWAP]"],"rota":false},
+          {"name":"nvme0n1","path":"/dev/nvme0n1","type":"disk","size":128035676160,"fstype":null,"mountpoints":[],"model":"V-GEN 128GB","rota":false,"tran":"nvme","children":[
+            {"name":"nvme0n1p1","path":"/dev/nvme0n1p1","type":"part","size":4294967296,"fstype":"vfat","label":null,"mountpoints":["/boot"],"parttypename":"EFI System"},
+            {"name":"nvme0n1p2","path":"/dev/nvme0n1p2","type":"part","size":123000000000,"fstype":"btrfs","label":null,"mountpoints":["/","/home","/var/log"]}
+          ]},
+          {"name":"sdb","path":"/dev/sdb","type":"disk","size":32000000000,"fstype":null,"mountpoints":[],"model":"USB Flash","rota":false,"tran":"usb","hotplug":true,"rm":true,"children":[
+            {"name":"sdb1","path":"/dev/sdb1","type":"part","size":31900000000,"fstype":"exfat","label":"FLASH","mountpoints":["/run/media/user/FLASH"],"hotplug":true,"rm":true}
+          ]}
+        ]}"#;
+        let drives = parse_lsblk_drives(json);
+        let names: Vec<&str> = drives.iter().map(|d| d.name.as_str()).collect();
+        assert_eq!(names, vec!["118 GB Volume", "New Volume", "FLASH"]);
+        let hdd = &drives[1];
+        assert_eq!(hdd.device, "/dev/sda2");
+        assert_eq!(hdd.fstype, "ntfs");
+        assert!(hdd.mountpoint.is_none());
+        assert!(!hdd.removable && hdd.rotational);
+        assert_eq!(hdd.model.as_deref(), Some("WDC WD10SPZX-80Z10T2"));
+        let usb = &drives[2];
+        assert!(usb.removable);
+        assert_eq!(usb.mountpoint.as_deref(), Some("/run/media/user/FLASH"));
+        assert!(parse_lsblk_drives("bukan json").is_empty());
+        assert_eq!(drive_display_name(None, 500_000_000), "500 MB Volume");
+        assert_eq!(drive_display_name(Some(" Data "), 1), "Data");
+    }
+
+    #[test]
+    fn udisks_mount_output_and_parent_disk() {
+        assert_eq!(
+            parse_udisks_mount_output("Mounted /dev/sda2 at /run/media/zyan/New Volume\n"),
+            Some("/run/media/zyan/New Volume".to_string())
+        );
+        assert_eq!(parse_udisks_mount_output("gagal"), None);
+        assert_eq!(parent_disk_device("/dev/sda2"), "/dev/sda");
+        assert_eq!(parent_disk_device("/dev/nvme0n1p2"), "/dev/nvme0n1");
+        assert_eq!(parent_disk_device("/dev/mmcblk0p1"), "/dev/mmcblk0");
+        assert_eq!(parent_disk_device("/dev/sdb"), "/dev/sdb");
+    }
+
+    #[test]
+    fn mount_root_longest_prefix_and_trash_info() {
+        let mounts = "/dev/nvme0n1p2 / btrfs rw 0 0\n/dev/sda2 /run/media/zyan/New\\040Volume ntfs3 rw 0 0\n";
+        assert_eq!(
+            mount_root_from_mounts(mounts, Path::new("/run/media/zyan/New Volume/Film/a.mkv")),
+            Some(PathBuf::from("/run/media/zyan/New Volume"))
+        );
+        assert_eq!(
+            mount_root_from_mounts(mounts, Path::new("/home/zyan/x")),
+            Some(PathBuf::from("/"))
+        );
+        let (info, root) = trash_info_dir_for_item(Path::new(
+            "/run/media/zyan/New Volume/.Trash-1000/files/a.txt",
+        ));
+        assert_eq!(info, PathBuf::from("/run/media/zyan/New Volume/.Trash-1000/info"));
+        assert_eq!(root, Some(PathBuf::from("/run/media/zyan/New Volume")));
     }
 }

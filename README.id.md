@@ -237,3 +237,31 @@ bila ada yang gagal. Override Chrome dengan `CHROME=/path/ke/chrome`.
   bawaannya.
 - Uji: `node tests/picker-harness.mjs` (open/filter/choices/directory/
   multiple/save/timpa/save-files/Esc).
+
+## Drive HDD/removable (v1.6.0)
+
+- Sidebar LOKASI menampilkan partisi HDD/SSD internal dan drive removable,
+  termasuk yang **belum ter-mount** dan tidak ada di `/etc/fstab` (sebelumnya
+  partisi seperti itu tidak pernah tampil). Label, ukuran, status mount, dan
+  ruang bebas ditampilkan; partisi sistem (EFI, MSR, swap, recovery,
+  root/home) tetap disembunyikan.
+- Klik drive belum mount untuk me-mount via udisks2/polkit (tanpa sudo) lalu
+  langsung membuka isinya; klik kanan untuk Buka, Buka di pane 2,
+  Mount/Unmount, Eject (removable), Salin path, dan Properti. Unmount drive
+  yang sedang dibuka tab memindahkan tab ke Beranda.
+- Locations di picker portal menampilkan drive yang sama dan bisa me-mount
+  dari dialog.
+- Sampah di drive lain mengikuti freedesktop: masuk `<mount>/.Trash-<uid>`
+  dengan `Path=` relatif terhadap mount, tampil/ter-restore/terkosongkan
+  bersama sampah home, dan fallback ke sampah home bila folder itu tidak
+  bisa dibuat.
+- Perubahan drive terdeteksi otomatis saat jendela fokus; polling tetap
+  berhenti saat hidden/tidak fokus/idle.
+- Settings "Mount drive internal saat Grove dibuka" default **mati** —
+  Grove tidak pernah mount diam-diam tanpa pilihan itu.
+- Catatan izin: udisks memperlakukan partisi internal sebagai device sistem
+  (`filesystem-mount-system`, `auth_admin_keep`), jadi mount butuh agen
+  polkit atau aturan sekali jalan di
+  `/etc/polkit-1/rules.d/49-grove-mount-internal.rules`; Grove menampilkan
+  perintah persisnya saat mount ditolak.
+- Uji: `node tests/drives-harness.mjs` dan `node tests/picker-harness.mjs`.

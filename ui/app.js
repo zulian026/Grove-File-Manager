@@ -318,6 +318,20 @@ const I18N = {
     pickerOverwriteMany:"file(s) already exist here. Replace them?",
     pickerChooseFolder:"Choose this folder", pickerSavingFiles:"Files to save",
     pickerNoSelection:"Select a file first", pickerNameRequired:"Enter a file name",
+    mountDrive:"Mount", unmountDrive:"Unmount", notMounted:"not mounted",
+    mounting:"Mounting…", unmounting:"Unmounting…", driveMounted:"mounted",
+    driveUnmounted:"unmounted", driveProperties:"Drive properties",
+    filesystem:"Filesystem", device:"Device", mountPoint:"Mount point",
+    freeSpace:"Free", totalSpace:"Total", removableDrive:"Removable",
+    internalDrive:"Internal", rotationalDrive:"HDD", solidDrive:"SSD",
+    readOnlyDrive:"Read-only", modelWord:"Model", yesWord:"Yes", noWord:"No",
+    mountOnStart:"Mount internal drives on start",
+    mountOnStartSub:"Mount unmounted internal HDD/SSD partitions when Grove opens",
+    driveBusyTab:"That drive was unmounted — tab moved to Home",
+    openDrive:"Open drive",
+    mountAuthTitle:"Mounting an internal drive needs permission",
+    mountAuthBody:"Linux treats internal HDD/SSD partitions as system devices, so udisks asks for administrator authorization and no polkit agent answered. Run this once in a terminal to allow your user to mount internal drives from Grove (no password after that):",
+    copyCommand:"Copy command", commandCopied:"Command copied",
   },
   id: { library:"PUSTAKA", favorites:"FAVORIT", locations:"LOKASI", tags:"TAG",
     home:"Beranda", recent:"Terakhir", starred:"Berbintang", trash:"Sampah", projects:"Projects",
@@ -501,6 +515,20 @@ const I18N = {
     pickerOverwriteMany:"file sudah ada di sini. Timpa file-file itu?",
     pickerChooseFolder:"Pilih folder ini", pickerSavingFiles:"File yang disimpan",
     pickerNoSelection:"Pilih file dulu", pickerNameRequired:"Isi nama file",
+    mountDrive:"Mount", unmountDrive:"Unmount", notMounted:"belum ter-mount",
+    mounting:"Me-mount…", unmounting:"Me-unmount…", driveMounted:"ter-mount",
+    driveUnmounted:"di-unmount", driveProperties:"Properti drive",
+    filesystem:"Filesystem", device:"Device", mountPoint:"Mount point",
+    freeSpace:"Bebas", totalSpace:"Total", removableDrive:"Bisa dicabut",
+    internalDrive:"Internal", rotationalDrive:"HDD", solidDrive:"SSD",
+    readOnlyDrive:"Hanya baca", modelWord:"Model", yesWord:"Ya", noWord:"Tidak",
+    mountOnStart:"Mount drive internal saat Grove dibuka",
+    mountOnStartSub:"Mount partisi HDD/SSD internal yang belum ter-mount saat Grove dibuka",
+    driveBusyTab:"Drive itu di-unmount — tab dipindah ke Beranda",
+    openDrive:"Buka drive",
+    mountAuthTitle:"Mount drive internal butuh izin",
+    mountAuthBody:"Linux memperlakukan partisi HDD/SSD internal sebagai device sistem, jadi udisks meminta otorisasi administrator dan tidak ada agen polkit yang menjawab. Jalankan ini sekali di terminal agar user kamu boleh me-mount drive internal dari Grove (sesudahnya tanpa password):",
+    copyCommand:"Salin perintah", commandCopied:"Perintah tersalin",
   },
 };
 function t(key) {
@@ -516,7 +544,7 @@ let cfg = { theme:"dark", themeMode:null, lang:"en", view:"grid", defaultView:"g
   singleClick:false, iconSize:104, listCols:{ permissions:false, owner:false },
   colWidths:{}, pane2:{ enabled:false, path:null, width:420 }, pane2Width:420,
   folderPrefs:{}, perFolder:true, animations:true, reduceMemory:true,
-  accent:"grove", density:"comfortable",
+  accent:"grove", density:"comfortable", mountOnStart:false,
   smartFolders:[], smartSeeded:false, automationRules:[], automationLog:[], automationSeeded:false };
 let home = null;
 let view = { kind:"folder", path:null };   // folder | recent | starred | trash | tag
@@ -540,7 +568,9 @@ let ql = { open:false, index:0, list:[], token:0 };
 let selSizeToken = 0;
 let entryByPath = new Map();       // registry: main + pane2 + columns + archive
 let archiveCache = null;           // {path, raw:[archive_entries]}
-let networkState = null;           // network_status payload
+let networkState = null;
+let drives = [];          // list_drives payload (v1.6.0)
+let drivesSig = "";           // network_status payload
 let colState = null;               // columns view {root, cols:[{path,entries,selected}], focus}
 let galleryToken = 0;
 let pendingAnim = false;
@@ -1237,6 +1267,141 @@ async function refreshNetwork(render = true) {
   if (render && home) renderSidebar();
   return networkState;
 }
+/* ---- v1.6.0 drives: HDD internal + removable, termasuk belum mount ---- */
+async function refreshDrives(render = true) {
+  try {
+    const list = await invoke("list_drives");
+    const sig = JSON.stringify(list);
+    const changed = sig !== drivesSig;
+    drives = Array.isArray(list) ? list : [];
+    drivesSig = sig;
+    if (render && changed && home && !PICKER_ONLY) renderSidebar();
+    return changed;
+  } catch { return false; }
+}
+function driveSub(d) {
+  if (!d.mountpoint) return `${fmtSize(d.size)} · ${t("notMounted")}`;
+  return d.total ? fmtSize(d.avail) : fmtSize(d.size);
+}
+function driveTitle(d) {
+  const bits = [d.device, d.fstype, fmtSize(d.size)];
+  if (d.model) bits.push(d.model);
+  bits.push(d.mountpoint || t("notMounted"));
+  if (d.mountpoint && d.total)
+    bits.push(`${fmtSize(d.avail)} ${t("available")} / ${fmtSize(d.total)}`);
+  return bits.join(" — ");
+}
+function mountAuthCommand() {
+  const user = (home && home.user) || "user";
+  return "sudo tee /etc/polkit-1/rules.d/49-grove-mount-internal.rules >/dev/null <<'EOF'\n" +
+    "polkit.addRule(function(action, subject) {\n" +
+    "    if ((action.id == \"org.freedesktop.udisks2.filesystem-mount-system\" ||\n" +
+    "         action.id == \"org.freedesktop.udisks2.filesystem-unmount-others\") &&\n" +
+    `        subject.user == "${user}" && subject.active) {\n` +
+    "        return polkit.Result.YES;\n    }\n});\nEOF";
+}
+function isMountAuthError(err) {
+  return /otorisasi|not authorized|interactive authentication/i.test(String(err));
+}
+function mountAuthDialog() {
+  const cmd = mountAuthCommand();
+  const m = showModal(`<h3>${esc(t("mountAuthTitle"))}</h3>
+    <p class="body">${esc(t("mountAuthBody"))}</p>
+    <pre class="cmd-block">${esc(cmd)}</pre>
+    <div class="actions">
+      <button class="btn" id="auth-copy">${esc(t("copyCommand"))}</button>
+      <button class="btn primary" id="auth-close">${esc(t("close"))}</button>
+    </div>`, true);
+  m.querySelector("#auth-close").onclick = hideModal;
+  m.querySelector("#auth-copy").onclick = () => copyText(cmd, t("commandCopied"));
+}
+async function openDrive(d) {
+  if (d.mountpoint) { navigate({ kind: "folder", path: d.mountpoint }); return; }
+  toast(`${t("mounting")} ${d.name}`);
+  try {
+    const mp = await invoke("mount_drive", { device: d.device });
+    await refreshDrives(false);
+    toast(`${d.name} ${t("driveMounted")}`);
+    navigate({ kind: "folder", path: mp });
+  } catch (err) {
+    if (isMountAuthError(err)) mountAuthDialog(); else errToast(err);
+    refreshDrives();
+  }
+}
+function fixTabsAfterUnmount(mountpoint) {
+  if (!mountpoint) return false;
+  const under = p => p && (p === mountpoint || p.startsWith(mountpoint + "/"));
+  let moved = false;
+  tabs.forEach(tb => {
+    if (tb.view && tb.view.kind === "folder" && under(tb.view.path)) {
+      tb.view = { kind: "folder", path: home.home };
+      tb.selected = [];
+      moved = true;
+    }
+  });
+  if (cfg.pane2 && under(cfg.pane2.path)) { cfg.pane2.path = home.home; moved = true; }
+  if (view.kind === "folder" && under(view.path)) moved = true;
+  return moved;
+}
+async function unmountDrive(d, eject = false) {
+  toast(`${t("unmounting")} ${d.name}`);
+  try {
+    const msg = await invoke(eject ? "eject_drive" : "unmount_drive", { device: d.device });
+    const moved = fixTabsAfterUnmount(d.mountpoint);
+    await refreshDrives(false);
+    home = await invoke("home_info").catch(() => home);
+    toast(msg || `${d.name} ${t("driveUnmounted")}`);
+    if (moved) {
+      toast(t("driveBusyTab"));
+      navigate({ kind: "folder", path: home.home });
+    } else renderAll();
+  } catch (err) {
+    if (isMountAuthError(err)) mountAuthDialog(); else errToast(err);
+    refreshDrives();
+  }
+}
+function drivePropertiesDialog(d) {
+  const row = (k, v) => `<div class="set-row"><div class="s-lbl">${esc(k)}</div><span>${esc(v)}</span></div>`;
+  const m = showModal(`<h3>${esc(t("driveProperties"))}</h3>
+    ${row(t("name"), d.name)}
+    ${d.model ? row(t("modelWord"), d.model) : ""}
+    ${row(t("device"), d.device)}
+    ${row(t("filesystem"), d.fstype)}
+    ${row(t("totalSpace"), fmtSize(d.total || d.size))}
+    ${d.mountpoint && d.total ? row(t("freeSpace"), fmtSize(d.avail)) : ""}
+    ${row(t("mountPoint"), d.mountpoint || t("notMounted"))}
+    ${row(t("removableDrive"), d.removable ? t("yesWord") : t("noWord") + " · " + t("internalDrive"))}
+    ${row(t(d.rotational ? "rotationalDrive" : "solidDrive"), d.rotational ? t("rotationalDrive") : t("solidDrive"))}
+    ${d.read_only ? row(t("readOnlyDrive"), t("yesWord")) : ""}
+    <div class="actions">
+      ${d.mountpoint
+        ? `<button class="btn" id="drv-unmount">${esc(t("unmountDrive"))}</button>
+           <button class="btn primary" id="drv-open">${esc(t("open"))}</button>`
+        : `<button class="btn primary" id="drv-open">${esc(t("mountDrive"))}</button>`}
+      <button class="btn" id="drv-close">${esc(t("close"))}</button>
+    </div>`);
+  m.querySelector("#drv-close").onclick = hideModal;
+  m.querySelector("#drv-open").onclick = () => { hideModal(); openDrive(d); };
+  const un = m.querySelector("#drv-unmount");
+  if (un) un.onclick = () => { hideModal(); unmountDrive(d); };
+}
+function driveMenuItems(d) {
+  const items = [
+    { label: d.mountpoint ? t("open") : t("mountDrive"), icon: d.mountpoint ? "open" : "disk",
+      action: () => openDrive(d) },
+  ];
+  if (d.mountpoint) {
+    items.push({ label: t("openPane2"), icon: "columns", hint: t("pane2Hint"),
+      action: async () => { await setDualPane(true); navigatePane2(d.mountpoint); activePane = 2; renderAll(); } });
+    items.push({ label: t("unmountDrive"), icon: "eject", action: () => unmountDrive(d) });
+    if (d.removable)
+      items.push({ label: t("eject"), icon: "eject", danger: true, action: () => unmountDrive(d, true) });
+    items.push({ label: t("copyPath"), icon: "copy",
+      action: () => copyText(d.mountpoint, t("pathCopied")) });
+  }
+  items.push({ label: t("properties"), icon: "info", action: () => drivePropertiesDialog(d) });
+  return items;
+}
 function renderSidebar() {
   const v = view;
   const isFolder = p => v.kind === "folder" && v.path === p && !searchQuery;
@@ -1275,14 +1440,26 @@ function renderSidebar() {
   h += `<div class="side-label side-label-row"><span>${esc(t("locations"))}</span>
     <button data-act="refresh-locations" title="${esc(t("refreshLocations"))}">${ico("refresh", 13)}</button></div>`;
   h += sideItem("disk", t("localDisk"), isFolder("/"), "root", "/");
-  (home.mounts || []).forEach((m, i) => {
-    const sub = m.total ? `${fmtSize(m.avail)} / ${fmtSize(m.total)}` : "";
-    h += `<button class="side-item ${isFolder(m.path) ? "active" : ""}" data-act="mount:${i}"
-      data-mount="${i}" data-drop-path="${esc(m.path)}" title="${esc(m.path)}${sub ? " — " + sub + " " + t("available") : ""}">
-      ${ico("disk",19)}<span class="lbl">${esc(m.name)}</span>${sub ? `<span class="sub">${esc(fmtSize(m.avail))}</span>` : ""}</button>`;
+  drives.forEach((d, i) => {
+    h += `<button class="side-item drive-item ${d.mountpoint && isFolder(d.mountpoint) ? "active" : ""} ${d.mountpoint ? "" : "drive-unmounted"}"
+      data-drive="${i}" ${d.mountpoint ? `data-drop-path="${esc(d.mountpoint)}"` : ""}
+      title="${esc(driveTitle(d))}">
+      ${ico("disk",19)}<span class="lbl">${esc(d.name)}</span>
+      <span class="drive-dot ${d.mountpoint ? "on" : ""}"></span>
+      <span class="drive-sub">${esc(driveSub(d))}</span></button>`;
   });
+  // Mount lama /run/media yang tidak terdeteksi sebagai drive tetap tampil.
+  (home.mounts || [])
+    .filter(m => !drives.some(d => d.mountpoint === m.path))
+    .forEach((m, i) => {
+      const sub = m.total ? `${fmtSize(m.avail)} / ${fmtSize(m.total)}` : "";
+      h += `<button class="side-item ${isFolder(m.path) ? "active" : ""}" data-act="mountpath" data-mountpath="${esc(m.path)}"
+        data-mount="${i}" data-drop-path="${esc(m.path)}" title="${esc(m.path)}${sub ? " — " + sub + " " + t("available") : ""}">
+        ${ico("disk",19)}<span class="lbl">${esc(m.name)}</span>${sub ? `<span class="sub">${esc(fmtSize(m.avail))}</span>` : ""}</button>`;
+    });
   const netMounts = ((networkState && networkState.mounts) || [])
-    .filter(m => m.path && !(home.mounts || []).some(hm => hm.path === m.path));
+    .filter(m => m.path && !(home.mounts || []).some(hm => hm.path === m.path)
+      && !drives.some(d => d.mountpoint === m.path));
   netMounts.forEach((m, i) => {
     h += `<button class="side-item ${isFolder(m.path) ? "active" : ""}" data-netmount="${i}"
       data-drop-path="${esc(m.path)}" title="${esc(m.uri || m.path)}">${ico("globe",19)}
@@ -1302,11 +1479,11 @@ function renderSidebar() {
   $("side-scroll").querySelectorAll("[data-act]").forEach(btn => {
     btn.onclick = () => {
       const act = btn.dataset.act;
-      if (act === "refresh-locations") { refreshNetwork(); invoke("home_info").then(hm => { home = hm; renderSidebar(); }).catch(()=>{}); }
+      if (act === "refresh-locations") { refreshNetwork(); refreshDrives(); invoke("home_info").then(hm => { home = hm; renderSidebar(); }).catch(()=>{}); }
       else if (act === "connect-server") connectServerDialog();
       else if (act === "connect-phone") connectPhoneDialog();
       else if (act === "recent" || act === "starred" || act === "trash") navigate({ kind: act, path: null });
-      else if (act.startsWith("mount:")) navigate({ kind:"folder", path: home.mounts[+act.slice(6)].path });
+      else if (act === "mountpath") navigate({ kind:"folder", path: btn.dataset.mountpath });
       else navigate({ kind:"folder", path: act === "root" ? "/" : home[act] });
     };
   });
@@ -1346,14 +1523,23 @@ function renderSidebar() {
   $("side-scroll").querySelectorAll("[data-mount]").forEach(btn => {
     btn.oncontextmenu = e => {
       e.preventDefault();
-      const m = home.mounts[+btn.dataset.mount];
+      const mp = btn.dataset.mountpath;
       showMenu(e.clientX, e.clientY, [
-        { label: t("open"), icon:"open", action: () => navigate({ kind:"folder", path: m.path }) },
+        { label: t("open"), icon:"open", action: () => navigate({ kind:"folder", path: mp }) },
         { label: t("eject"), icon:"eject", action: async () => {
-            try { toast(await invoke("eject_mount", { path: m.path })); home = await invoke("home_info"); renderAll(); }
+            try { toast(await invoke("eject_mount", { path: mp })); home = await invoke("home_info"); await refreshDrives(false); renderAll(); }
             catch (err) { errToast(err); }
           } },
       ]);
+    };
+  });
+  $("side-scroll").querySelectorAll("[data-drive]").forEach(btn => {
+    const d = drives[+btn.dataset.drive];
+    if (!d) return;
+    btn.onclick = () => openDrive(d);
+    btn.oncontextmenu = e => {
+      e.preventDefault();
+      showMenu(e.clientX, e.clientY, driveMenuItems(d), { anchor: btn, event: e });
     };
   });
   $("side-scroll").querySelectorAll("[data-netmount]").forEach(btn => {
@@ -3935,6 +4121,7 @@ function settingsDialog() {
     ${row(t("animations"), chk("set-anim", cfg.animations !== false), t("animationsSub"))}
     ${row(t("perFolder"), chk("set-perfolder", cfg.perFolder !== false), t("perFolderSub"))}
     ${row(t("reduceMemory"), chk("set-reduce-mem", cfg.reduceMemory !== false), t("reduceMemorySub"))}
+    ${row(t("mountOnStart"), chk("set-mount-start", !!cfg.mountOnStart), t("mountOnStartSub"))}
     ${row(t("thumbCache"), `<span id="thumb-cache-info" style="color:var(--muted)">…</span>
       <button class="btn" id="thumb-cache-clear">${esc(t("clearCache"))}</button>`)}
     ${row(t("cleanBuild"), `<button class="btn" id="set-clean-build">${esc(t("cleanBuild"))}</button>`)}
@@ -3965,6 +4152,7 @@ function settingsDialog() {
   m.querySelector("#set-anim").onchange = e => { cfg.animations = e.target.checked; saveCfg(); applyAnimClass(); };
   m.querySelector("#set-reduce-mem").onchange = e => { cfg.reduceMemory = e.target.checked; saveCfg();
     if (cfg.reduceMemory === false) cancelIdleTimer(); else markActivity(); };
+  m.querySelector("#set-mount-start").onchange = e => { cfg.mountOnStart = e.target.checked; saveCfg(); };
   m.querySelector("#set-perfolder").onchange = e => {
     cfg.perFolder = e.target.checked; saveCfg();
     if (cfg.perFolder && view.kind === "folder") { applyFolderPrefs(view.path); renderAll(); }
@@ -4789,8 +4977,10 @@ function initIdleTrim() {
    Saat tidak fokus / idle, nol panggilan dir_signature (folder 5.000 file
    = ±33 ms + ribuan stat per panggilan); perubahan eksternal ditangkap
    refresh sekali saat window focus / aktivitas pertama setelah trim. */
+let pollTick = 0;
 function initPolling() {
   setInterval(async () => {
+    pollTick++;
     if (document.hidden || idleTrimmed || !document.hasFocus()) return;
     if (modalOpen() || searchQuery || menuOpen()) return;
     if (document.querySelector(".rename-input")) return;
@@ -4802,6 +4992,9 @@ function initPolling() {
         else mainSig = sig;
       }
       if (gitOpen) refreshGit();
+      // Drive muncul/hilang/mount berubah: cek tiap 10 dtk, hanya saat
+      // fokus & belum idle-trim (guard di atas), lsblk murah.
+      if (pollTick % 5 === 0) refreshDrives();
       if (pane2Enabled() && cfg.pane2.path) {
         const sig = await invoke("dir_signature", { path: cfg.pane2.path });
         if (pane2.sig !== null && sig !== pane2.sig) { pane2.sig = sig; await refreshPane2(); }
@@ -5981,7 +6174,16 @@ function pickerSidebarHTML() {
   (cfg.bookmarks || []).forEach(b => { h += place("bookmark", b.name, b.path); });
   h += `<div class="side-label">${esc(t("locations"))}</div>`;
   h += place("disk", t("localDisk"), "/");
-  (home.mounts || []).forEach(m => { h += place("disk", m.name, m.path); });
+  drives.forEach((d, i) => {
+    h += `<button class="side-item drive-item ${d.mountpoint && !st.virtual && st.dir === d.mountpoint ? "active" : ""} ${d.mountpoint ? "" : "drive-unmounted"}"
+      data-drive="${i}" title="${esc(driveTitle(d))}">${ico("disk", 19)}
+      <span class="lbl">${esc(d.name)}</span>
+      <span class="drive-dot ${d.mountpoint ? "on" : ""}"></span>
+      <span class="drive-sub">${esc(driveSub(d))}</span></button>`;
+  });
+  (home.mounts || [])
+    .filter(m => !drives.some(d => d.mountpoint === m.path))
+    .forEach(m => { h += place("disk", m.name, m.path); });
   h += `</div>`;
   if (home.total) {
     const pct = Math.min(100, Math.round((home.used || 0) / home.total * 100));
@@ -6088,6 +6290,22 @@ function renderPicker() {
   };
   m.querySelectorAll("[data-place]").forEach(b =>
     b.onclick = () => pickerLoad(b.dataset.place));
+  m.querySelectorAll("[data-drive]").forEach(b =>
+    b.onclick = async () => {
+      const d = drives[+b.dataset.drive];
+      if (!d) return;
+      if (d.mountpoint) { pickerLoad(d.mountpoint); return; }
+      const errEl = m.querySelector("#picker-err");
+      if (errEl) errEl.textContent = `${t("mounting")} ${d.name}`;
+      try {
+        const mp = await invoke("mount_drive", { device: d.device });
+        await refreshDrives(false);
+        pickerLoad(mp);
+      } catch (err) {
+        if (errEl) errEl.textContent = String(err);
+        refreshDrives(false).then(() => renderPicker());
+      }
+    });
   m.querySelectorAll("[data-virtual]").forEach(b =>
     b.onclick = () => pickerLoadVirtual(b.dataset.virtual));
   m.querySelectorAll("[data-crumb]").forEach(b =>
@@ -6329,6 +6547,7 @@ async function init() {
   if (!["compact", "comfortable"].includes(cfg.density)) cfg.density = "comfortable";
   applyTheme();
   home = await invoke("home_info");
+  await refreshDrives(false);
   if (PICKER_ONLY) {
     document.body.classList.add("picker-only");
     initPicker();
@@ -6366,6 +6585,18 @@ async function init() {
     selectOnly(cfg.selectedPath);
   initDragDrop();
   initPolling(); initIdleTrim();
+  if (cfg.mountOnStart) {
+    // Pilihan eksplisit user di Settings; default OFF, tidak pernah
+    // mount diam-diam. Hanya internal, removable tidak disentuh.
+    (async () => {
+      for (const d of drives.filter(x => !x.removable && !x.mountpoint)) {
+        try { await invoke("mount_drive", { device: d.device }); }
+        catch (err) { errToast(err); }
+      }
+      await refreshDrives(false);
+      renderSidebar();
+    })();
+  }
 }
 /* Hook kecil untuk harness uji timer (tests/timer-harness.mjs). */
 if (typeof window !== "undefined") window.__groveTest = {

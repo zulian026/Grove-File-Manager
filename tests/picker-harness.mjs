@@ -22,6 +22,9 @@ const ENTRIES = {
          entry("a.pdf", false, "application/pdf") ],
   [D + "/sub"]: [ entry("inner.txt", false, "text/plain") ],
   "/home/user": [ entry("Downloads", true) ],
+  "/run/media/user/New Volume": [ { name:"hdd.txt", path:"/run/media/user/New Volume/hdd.txt",
+    is_dir:false, size:10, ext:"txt", mime:"text/plain", modified:1700001000,
+    created:1700000000, item_count:null, hidden:false } ],
 };
 const CFG = { themeMode:"dark", lang:"en", view:"grid", defaultView:"grid", sidebar:true,
   details:true, bookmarks:[{name:"Sinyal",path:"/home/user/Pictures"}], tags:{}, smartSeeded:true, automationSeeded:true,
@@ -42,6 +45,13 @@ window.__TAURI__ = { core: { convertFileSrc: p => p, invoke: async (cmd, args) =
       case "picker_respond": window.__answers.push(args.answer);
         window.__currentReq = null; return true;
       case "network_status": return { mounts:[], phones:[], backends:{} };
+      case "list_drives": return window.__drives || (window.__drives = [
+        { device:"/dev/sda2", name:"New Volume", label:"New Volume", size:882325323776,
+          fstype:"ntfs", mountpoint:null, removable:false, rotational:true,
+          read_only:false, model:"WDC", total:0, avail:0 }]);
+      case "mount_drive": window.__drives[0].mountpoint = "/run/media/user/New Volume";
+        window.__drives[0].total = 882000000000; window.__drives[0].avail = 400000000000;
+        return "/run/media/user/New Volume";
       case "dir_signature": return "sig1";
       case "git_badges": return [];
       case "build_folder_sizes": return {};
@@ -148,6 +158,19 @@ const tests = `
      document.querySelector(".picker-path").textContent.includes("Recent"));
   document.dispatchEvent(new KeyboardEvent("keydown", { key:"Escape", bubbles:true }));
   await sleep(250);
+
+  // 5c. Locations picker menampilkan HDD belum mount; klik me-mount lalu membuka.
+  await show({ kind:"open" });
+  const drv = [...document.querySelectorAll(".picker-side [data-drive]")]
+    .find(b => b.textContent.includes("New Volume"));
+  ok("picker-locations-hdd", !!drv && drv.textContent.includes("not mounted"));
+  drv.click(); await sleep(500);
+  ok("picker-drive-mount-open", !!row("hdd.txt"));
+  row("hdd.txt").click(); await sleep(150);
+  document.querySelector("#picker-accept").click(); await sleep(250);
+  a = window.__answers.at(-1);
+  ok("picker-drive-answer", a?.response === 0 &&
+     a?.paths[0] === "/run/media/user/New Volume/hdd.txt");
 
   // 6. Esc = batal response 1.
   await show({ kind:"open" });

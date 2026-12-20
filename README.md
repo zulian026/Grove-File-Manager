@@ -49,6 +49,17 @@ English and Indonesian.
 - Cut/copy/paste with conflict dialog (Replace / Skip / Keep both), duplicate,
   bulk rename with preview, undo (`Ctrl+Z`), drag & drop between
   folders/tabs/bookmarks/panes, Wayland clipboard integration
+- Internal HDD/SSD and removable drives in Locations, **including
+  unmounted partitions** (no fstab entry needed): click to mount via
+  udisks2/polkit and open, right-click to unmount/eject/properties;
+  the portal picker can mount them too, and Trash on other drives uses
+  the freedesktop `.Trash-<uid>` folder on that drive. Note: udisks
+  treats internal partitions as system devices
+  (`filesystem-mount-system`, `auth_admin_keep`), so mounting one needs
+  a polkit agent — or a one-time rule in
+  `/etc/polkit-1/rules.d/49-grove-mount-internal.rules` returning
+  `polkit.Result.YES` for that action for your user; Grove shows the
+  exact command when a mount is refused
 - Freedesktop Trash with restore and read-only-tolerant emptying, Recent,
   Starred, tags with a Tags view, Smart Folders (saved searches)
 - Recursive search by name and file contents with category/size/date filters
@@ -120,8 +131,8 @@ Grab the tarball from the
 then:
 
 ```sh
-tar -xzf grove-v1.5.1-linux-x86_64.tar.gz
-cd grove-v1.5.1-linux-x86_64
+tar -xzf grove-v1.6.0-linux-x86_64.tar.gz
+cd grove-v1.6.0-linux-x86_64
 ./install.sh   # installs to ~/.local — no sudo
 ```
 
@@ -283,6 +294,8 @@ node --check ui/app.js             # frontend syntax
 node tests/menu-harness.mjs        # dropdowns, context menus, selects
 node tests/timer-harness.mjs       # polling / automation / idle timers
 node tests/visual-harness.mjs      # accents, density, rubber band, empty states
+node tests/drives-harness.mjs      # HDD/removable drives, mount/unmount, properties
+node tests/picker-harness.mjs      # portal FileChooser picker
 ```
 
 The harnesses drive the real UI in headless Chrome with the Tauri invoke

@@ -4,6 +4,33 @@ All notable changes to Grove are documented here. Versions before 1.4.1 were
 developed locally and are summarized from the project notes; 1.4.1 is the
 first public release on GitHub.
 
+## [1.6.0] - 2026-12-20
+
+### Added
+- Internal HDD/SSD and removable drives in the Locations sidebar — also
+  when they are **not mounted** and not in `/etc/fstab` (previously such
+  partitions never appeared). Each drive shows its label (or
+  "118 GB Volume" when unlabeled), size, mounted state, and free space
+  when mounted. System partitions (EFI, MSR, swap, recovery, root/home)
+  stay hidden.
+- Click an unmounted drive to mount it via udisks2/polkit (no sudo) and
+  open it immediately; right-click for Open, Open in pane 2,
+  Mount/Unmount, Eject (removable), Copy path, and Properties
+  (device, filesystem, model, HDD/SSD, free/total). Unmounting a drive
+  that a tab is showing moves the tab back to Home. Busy/unauthorized
+  failures show a human-readable message.
+- The portal picker Locations list shows the same drives and can mount
+  them from the dialog.
+- Trash on other drives follows the freedesktop spec: items go to
+  `<mount>/.Trash-<uid>` with a mount-relative `Path=`, are listed,
+  restored, and emptied together with the home trash, and fall back to
+  the home trash when the drive trash cannot be created.
+- Drive changes (plugged, removed, mounted elsewhere) are picked up
+  automatically while the window is focused; polling still stops when
+  hidden, unfocused, or idle-trimmed.
+- Settings: "Mount internal drives on start" (default **off** — Grove
+  never mounts anything silently without that opt-in).
+
 ## [1.5.1] - 2026-12-20
 
 ### Changed
