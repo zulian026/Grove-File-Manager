@@ -83,6 +83,10 @@ impl OpenMode {
 pub struct IntegrationState {
     pending: Mutex<PendingTargets>,
     app: Mutex<Option<AppHandle>>,
+    /// Ada permintaan tampilkan jendela utama sebelum app siap
+    /// (aktivasi dingin Show*/invocation): setup tidak boleh
+    /// menyembunyikan jendela dalam keadaan ini.
+    raise_pending: Mutex<bool>,
     pub dbus_service: bool,
     pub portal: Arc<crate::portal::PortalState>,
 }
@@ -92,9 +96,18 @@ impl IntegrationState {
         Arc::new(Self {
             pending: Mutex::new(PendingTargets::default()),
             app: Mutex::new(None),
+            raise_pending: Mutex::new(false),
             dbus_service,
             portal: crate::portal::PortalState::new(),
         })
+    }
+
+    /// Ambil (dan kosongkan) tanda permintaan tampil sebelum app siap.
+    pub fn take_raise_pending(&self) -> bool {
+        self.raise_pending
+            .lock()
+            .map(|mut flag| std::mem::take(&mut *flag))
+            .unwrap_or(false)
     }
 
     pub fn set_app(&self, app: AppHandle) {
@@ -111,6 +124,11 @@ impl IntegrationState {
             pending.errors.extend(errors);
         }
         let app = self.app.lock().ok().and_then(|slot| slot.clone());
+        if raise && app.is_none() {
+            if let Ok(mut flag) = self.raise_pending.lock() {
+                *flag = true;
+            }
+        }
         if let Some(app) = app {
             let _ = app.emit("open-targets", ());
             if raise {
@@ -131,13 +149,45 @@ fn raise_window(app: &AppHandle) {
     // Di main thread, fire-and-forget: operasi jendela tidak boleh
     // memblokir balasan D-Bus pemanggil.
     let app2 = app.clone();
-    let _ = app.run_on_main_thread(move || {
-        if let Some(window) = app2.get_webview_window("main") {
+    let _ = app.run_on_main_thread(move || ensure_main_window(&app2));
+}
+
+/// Tampilkan jendela utama, buat ulang bila sudah tidak ada.
+///
+/// Jendela utama dari config hancur saat ditutup user, sedangkan
+/// proses service (--portal-service/--dbus-service) tetap hidup
+/// memegang nama D-Bus (ExitRequested dicegah). Invocation berikutnya
+/// diteruskan single-instance ke proses itu; hanya show() jendela
+/// yang sudah ada berarti tidak terjadi apa-apa dan Grove terasa
+/// tidak bisa dibuka lagi (regresi v1.6.1). Frontend jendela baru
+/// mengambil target tertunda lewat take_pending_targets saat init.
+fn ensure_main_window(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.show();
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+        return;
+    }
+    eprintln!("Grove: jendela utama tidak ada, membuat ulang");
+    let built = tauri::WebviewWindowBuilder::new(
+        app,
+        "main",
+        tauri::WebviewUrl::App("index.html".into()),
+    )
+    .title("Grove")
+    .inner_size(1280.0, 800.0)
+    .min_inner_size(900.0, 600.0)
+    .resizable(true)
+    .build();
+    match built {
+        Ok(window) => {
             let _ = window.show();
-            let _ = window.unminimize();
             let _ = window.set_focus();
         }
-    });
+        Err(e) => {
+            eprintln!("Grove: jendela utama gagal dibuat ulang: {e}");
+        }
+    }
 }
 
 // ------------------------------------------------------------ CLI parsing
@@ -370,8 +420,13 @@ impl GroveIface {
 
     fn raise(&self) {
         let app = self.state.app.lock().ok().and_then(|slot| slot.clone());
-        if let Some(app) = app {
-            raise_window(&app);
+        match app {
+            Some(app) => raise_window(&app),
+            None => {
+                if let Ok(mut flag) = self.state.raise_pending.lock() {
+                    *flag = true;
+                }
+            }
         }
     }
 }
@@ -591,6 +646,21 @@ mod tests {
         std::fs::write(dir.join("b.txt"), b"b").unwrap();
         std::fs::write(dir.join("pack.zip"), b"zip").unwrap();
         dir
+    }
+
+    #[test]
+    fn raise_before_app_ready_is_remembered() {
+        // Aktivasi dingin: Show*/invocation masuk sebelum set_app.
+        // Setup harus tahu jendela tidak boleh disembunyikan, dan
+        // tandanya hanya berlaku sekali.
+        let state = IntegrationState::new(true);
+        assert!(!state.take_raise_pending());
+        state.enqueue(Vec::new(), Vec::new(), true);
+        assert!(state.take_raise_pending());
+        assert!(!state.take_raise_pending());
+        // Enqueue tanpa raise tidak memasang tanda.
+        state.enqueue(Vec::new(), Vec::new(), false);
+        assert!(!state.take_raise_pending());
     }
 
     #[test]

@@ -4,6 +4,19 @@ All notable changes to Grove are documented here. Versions before 1.4.1 were
 developed locally and are summarized from the project notes; 1.4.1 is the
 first public release on GitHub.
 
+## [1.6.2] - 2026-12-21
+
+### Fixed
+- Grove could not be reopened after closing its main window while the
+  D-Bus/portal service process stayed alive (regression from 1.6.1
+  keeping the service running): the main window is destroyed on close,
+  later launches were forwarded by single-instance to the windowless
+  service, and the raise handler only showed an existing window, so
+  clicking the launcher did nothing. The main window is now recreated
+  on demand (plain launch, path argument, ShowFolders/ShowItems), and
+  a show request arriving before the app is ready during cold D-Bus
+  activation no longer gets hidden by service-mode startup.
+
 ## [1.6.1] - 2026-12-21
 
 ### Fixed

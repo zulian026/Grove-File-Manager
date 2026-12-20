@@ -8463,7 +8463,9 @@ pub fn run() {
         .setup(move |app| {
             setup_state.set_app(app.handle().clone());
             // Mode service D-Bus: jendela baru tampil saat Show* pertama.
-            if setup_state.dbus_service {
+            // Kecuali permintaan tampil sudah masuk sebelum app siap
+            // (aktivasi dingin): jendela harus langsung terlihat.
+            if setup_state.dbus_service && !setup_state.take_raise_pending() {
                 if let Some(window) = app.get_webview_window("main") {
                     let _ = window.hide();
                 }
