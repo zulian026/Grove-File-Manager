@@ -4,6 +4,23 @@ All notable changes to Grove are documented here. Versions before 1.4.1 were
 developed locally and are summarized from the project notes; 1.4.1 is the
 first public release on GitHub.
 
+## [1.5.1] - 2026-12-20
+
+### Changed
+- Portal picker redesigned to look like Grove itself: sidebar
+  (Library Home/Recent/Starred, Favorites incl. bookmarks, Locations),
+  breadcrumb topbar with back/up, search, grid/list toggle, green-folder
+  grid with thumbnails, status bar, and a dialog footer (save name,
+  filters, choices, Cancel/accept). Theme, accent, and density follow
+  the Grove config. Keyboard: arrows in grid/list, Home/End, Backspace
+  up, Alt+Left back, Ctrl+L path edit, type-ahead search.
+- The picker window is now a floating 960x620 dialog titled
+  `Grove — <dialog title>` (the main window stays `Grove`, tiled).
+  `install.sh --set-default` appends the matching niri window-rule
+  (`open-floating`, fixed 960x620) to the user's niri rules file with a
+  one-time backup; without the flag no compositor config is touched.
+  README documents the equivalent sway/Hyprland rule.
+
 ## [1.5.0] - 2026-12-20
 
 ### Added

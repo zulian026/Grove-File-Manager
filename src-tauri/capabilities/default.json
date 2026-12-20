@@ -1,1 +1,13 @@
-{"$schema":"../gen/schemas/desktop-schema.json","description":"Capability default Grove","identifier":"default","permissions":["core:default"],"windows":["main","picker"]}
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "description": "Capability default Grove",
+  "identifier": "default",
+  "permissions": [
+    "core:default",
+    "core:window:allow-set-title"
+  ],
+  "windows": [
+    "main",
+    "picker"
+  ]
+}

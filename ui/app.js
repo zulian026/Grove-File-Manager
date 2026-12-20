@@ -5846,26 +5846,65 @@ function showPicker(req) {
     req.current_filter && f.name === req.current_filter.name));
   pickerState = { req, dir, entries: [], selected: new Set(), filterIdx,
                   showAll: false, query: "", name, confirm: null,
+                  viewMode: cfg.defaultView === "list" ? "list" : "grid",
+                  history: [], virtual: null, pathEdit: false,
                   choiceValues: (req.choices || []).map(c => c.initial) };
+  // Judul jendela khas picker: window-rule compositor (niri open-floating)
+  // mencocokkan judul ini, jendela utama Grove tetap "Grove" tiled.
+  try {
+    window.__TAURI__?.window?.getCurrentWindow?.()
+      ?.setTitle("Grove — " + (req.title || pickerAcceptLabel(req)));
+  } catch {}
   renderPicker();
-  pickerLoad(dir);
+  pickerLoad(dir, false);
 }
-async function pickerLoad(dir) {
+async function pickerLoad(dir, push = true) {
   const st = pickerState;
   if (!st) return;
   let entries;
   try {
     entries = await invoke("list_dir", { path: dir, showHidden: !!cfg.showHidden });
   } catch {
-    if (dir !== home.home) return pickerLoad(home.home);
+    if (dir !== home.home) return pickerLoad(home.home, push);
     entries = [];
   }
   if (pickerState !== st) return;
+  if (push && (st.virtual || st.dir !== dir))
+    st.history.push({ dir: st.dir, virtual: st.virtual });
+  st.virtual = null;
   st.dir = dir;
-  st.entries = entries.slice().sort((a, b) =>
-    (b.is_dir - a.is_dir) || a.name.localeCompare(b.name));
+  st.query = "";
+  st.entries = regEntries(entries.slice().sort((a, b) =>
+    (b.is_dir - a.is_dir) || a.name.localeCompare(b.name)));
   st.selected = new Set([...st.selected].filter(p => parentPath(p) === dir));
   renderPicker();
+}
+async function pickerLoadVirtual(kind) {
+  const st = pickerState;
+  if (!st) return;
+  const paths = (kind === "recent" ? cfg.recent : cfg.starred) || [];
+  let entries = [];
+  try { entries = await invoke("stat_paths", { paths }); } catch {}
+  if (pickerState !== st) return;
+  if (st.virtual !== kind) st.history.push({ dir: st.dir, virtual: st.virtual });
+  st.virtual = kind;
+  st.query = "";
+  st.entries = regEntries(entries || []);
+  st.selected = new Set([...st.selected].filter(p =>
+    st.entries.some(e => e.path === p)));
+  renderPicker();
+}
+function pickerBack() {
+  const st = pickerState;
+  const prev = st && st.history.pop();
+  if (!prev) return;
+  if (prev.virtual) {
+    const keep = st.history;
+    pickerLoadVirtual(prev.virtual).then(() => { if (pickerState) pickerState.history = keep; });
+  } else {
+    const keep = st.history;
+    pickerLoad(prev.dir, false).then(() => { if (pickerState) pickerState.history = keep; });
+  }
 }
 function pickerSelectable(e) {
   const st = pickerState, req = st.req;
@@ -5888,77 +5927,193 @@ function pickerChoicesHTML(req) {
       </select></label>`;
   }).join("");
 }
+function pickerThumb(e) {
+  if (e.is_dir) return folderSVG(e.name, 88);
+  if (needsThumb(e)) return thumbSlotHTML(e, "card");
+  if (isImage(e))
+    return `<img src="${convertFileSrc(e.path)}" alt="" loading="lazy" decoding="async">`;
+  return docSVG(e, 54);
+}
+function pickerVisibleEntries() {
+  const st = pickerState;
+  return st.entries.filter(e =>
+    !st.query || e.name.toLowerCase().includes(st.query.toLowerCase()));
+}
+function pickerCrumbsHTML() {
+  const st = pickerState;
+  if (st.virtual)
+    return `<span class="crumb last">${esc(t(st.virtual))}</span>`;
+  const parts = st.dir.split("/").filter(Boolean);
+  // Breadcrumb ringkas: sisakan 2 segmen terakhir agar nama folder
+  // saat ini selalu terbaca di jendela dialog yang sempit.
+  const start = Math.max(0, parts.length - 2);
+  const crumbs = [];
+  if (start > 0) crumbs.push(`<span class="crumb-sep" title="${esc(st.dir)}">…</span>`);
+  let acc = start ? "/" + parts.slice(0, start).join("/") : "";
+  if (!start)
+    crumbs.push(`<button class="crumb" data-crumb="/">${ico("disk", 15)}<span>${esc(t("localDisk"))}</span></button>`);
+  parts.slice(start).forEach((part, j) => {
+    acc += "/" + part;
+    const last = start + j === parts.length - 1;
+    crumbs.push(`<span class="crumb-sep">${ico("chevR", 13)}</span>
+      <button class="crumb ${last ? "last" : ""}" data-crumb="${esc(acc)}" title="${esc(acc)}"><span>${esc(part)}</span></button>`);
+  });
+  return crumbs.join("");
+}
+function pickerSidebarHTML() {
+  const st = pickerState;
+  const item = (icon, label, active, attrs) =>
+    `<button class="side-item ${active ? "active" : ""}" ${attrs}>${ico(icon, 19)}<span class="lbl">${esc(label)}</span></button>`;
+  const place = (icon, label, p) => p
+    ? item(icon, label, !st.virtual && st.dir === p, `data-place="${esc(p)}" title="${esc(p)}"`) : "";
+  let h = `<div class="brand"><div class="logo">${leafLogo}</div><h1>Grove</h1></div>
+    <div class="side-scroll">
+    <div class="side-label">${esc(t("library"))}</div>`;
+  h += place("home", t("home"), home.home);
+  h += item("clock", t("recent"), st.virtual === "recent", `data-virtual="recent"`);
+  h += item("star", t("starred"), st.virtual === "starred", `data-virtual="starred"`);
+  h += `<div class="side-label">${esc(t("favorites"))}</div>`;
+  h += place("folder", t("projects"), home.projects);
+  h += place("download", t("downloads"), home.downloads);
+  h += place("doc", t("documents"), home.documents);
+  h += place("image", t("pictures"), home.pictures);
+  h += place("music", t("music"), home.music);
+  (cfg.bookmarks || []).forEach(b => { h += place("bookmark", b.name, b.path); });
+  h += `<div class="side-label">${esc(t("locations"))}</div>`;
+  h += place("disk", t("localDisk"), "/");
+  (home.mounts || []).forEach(m => { h += place("disk", m.name, m.path); });
+  h += `</div>`;
+  if (home.total) {
+    const pct = Math.min(100, Math.round((home.used || 0) / home.total * 100));
+    h += `<div id="storage" class="picker-storage"><div class="row">${ico("disk", 17)}
+      <span>${esc(t("storage"))}</span><span class="pct">${pct}%</span></div>
+      <div class="bar"><div class="fill" style="width:${pct}%"></div></div>
+      <div class="sub">${esc(fmtSize(home.used))} ${esc(t("usedOf"))} ${esc(fmtSize(home.total))}</div></div>`;
+  }
+  return h;
+}
 function renderPicker() {
   const st = pickerState;
   if (!st) return;
   const req = st.req;
-  const places = [
-    [t("home"), home.home], [t("downloads"), home.downloads],
-    [t("documents"), home.documents], [t("pictures"), home.pictures],
-    [t("music"), home.music], [t("projects"), home.projects],
-  ].filter(([, p], i, a) => p && a.findIndex(x => x[1] === p) === i);
   const filter = (req.filters || [])[st.filterIdx];
-  const rows = st.entries
-    .filter(e => !st.query || e.name.toLowerCase().includes(st.query.toLowerCase()))
-    .map(e => {
-      const selectable = pickerSelectable(e);
-      const dim = !e.is_dir && req.kind === "open" && !req.directory &&
-        filter && !st.showAll && !pickerFilterMatch(filter, e);
-      return `<button class="picker-row ${st.selected.has(e.path) ? "selected" : ""} ${dim ? "dim" : ""}"
-        data-path="${esc(e.path)}" data-dir="${e.is_dir ? 1 : 0}" data-sel="${selectable ? 1 : 0}">
-        ${ico(e.is_dir ? "folder" : "file", 18)}
-        <span class="picker-name">${esc(e.name)}</span>
-        <span class="picker-meta">${e.is_dir ? "" : esc(fmtSize(e.size))}</span>
-      </button>`;
-    }).join("");
+  const visible = pickerVisibleEntries();
+  const dimOf = e => !e.is_dir && req.kind === "open" && !req.directory &&
+    filter && !st.showAll && !pickerFilterMatch(filter, e);
+  const attrs = e => `data-path="${esc(e.path)}" data-dir="${e.is_dir ? 1 : 0}"
+    data-sel="${pickerSelectable(e) ? 1 : 0}" title="${esc(e.name)}"`;
+  let content;
+  if (!visible.length) {
+    content = `<div class="picker-empty">${folderSVG("", 92)}
+      <h3>${esc(t(st.query ? "noMatches" : "emptyFolder"))}</h3></div>`;
+  } else if (st.viewMode === "grid") {
+    content = `<div class="grid picker-grid">${visible.map(e => `
+      <button class="card picker-row ${st.selected.has(e.path) ? "selected" : ""} ${dimOf(e) ? "dim" : ""}" ${attrs(e)}>
+        <span class="thumb">${pickerThumb(e)}${linkBadge(e)}</span>
+        <span class="name">${esc(e.name)}</span>
+        <span class="meta">${esc(entryMeta(e))}</span>
+        ${gitChip(e)}
+      </button>`).join("")}</div>`;
+  } else {
+    content = `<table class="list picker-table"><thead><tr>
+      <th style="width:46%">${esc(t("sortName"))}</th><th style="width:22%">${esc(t("sortModified"))}</th>
+      <th style="width:17%">${esc(t("sortType"))}</th><th style="width:15%">${esc(t("sortSize"))}</th></tr></thead>
+      <tbody>${visible.map(e => `
+      <tr class="picker-row ${st.selected.has(e.path) ? "selected" : ""} ${dimOf(e) ? "dim" : ""}" ${attrs(e)}>
+        <td class="name"><span class="cell-name">${cellIconHTML(e)}<span class="nm">${esc(e.name)}</span>${gitChip(e)}</span></td>
+        <td>${esc(fmtDate(e.modified))}</td><td>${esc(typeLabel(e))}</td>
+        <td>${e.is_dir ? "—" : esc(fmtSize(e.size))}</td></tr>`).join("")}</tbody></table>`;
+  }
+  const folders = visible.filter(e => e.is_dir).length;
+  const selNames = [...st.selected].map(baseName);
+  const statusRight = selNames.length
+    ? `${selNames.length} ${esc(t("selected"))}: ${esc(selNames.slice(0, 3).join(", "))}${selNames.length > 3 ? "…" : ""}`
+    : esc(st.virtual ? t(st.virtual) : st.dir);
   const saveFilesNote = req.kind === "save-files"
     ? `<div class="picker-note">${esc(t("pickerSavingFiles"))}: ${req.files.map(esc).join(", ")}</div>` : "";
-  const m = showModal(`
-    <h3>${esc(req.title || pickerAcceptLabel(req))}</h3>
-    ${req.app_id ? `<div class="picker-app">${esc(req.app_id)}</div>` : ""}
-    <div class="picker-bar">
-      <button class="icon-btn" id="picker-up" title="${esc(t("up"))}">${ico("chevU", 18)}</button>
-      <div class="picker-path" title="${esc(st.dir)}">${esc(st.dir)}</div>
-      <input type="text" id="picker-search" placeholder="${esc(t("searchFiles"))}"
-        value="${esc(st.query)}">
-    </div>
-    <div class="picker-body">
-      <div class="picker-places">${places.map(([label, p]) =>
-        `<button data-place="${esc(p)}" class="${p === st.dir ? "active" : ""}">${esc(label)}</button>`).join("")}
+  const o = $("overlay");
+  o.innerHTML = `<div class="picker-shell picker-modal">
+    <aside class="picker-side">${pickerSidebarHTML()}</aside>
+    <div class="picker-main">
+      <div class="picker-topbar">
+        <button class="nav-btn" id="picker-back" title="${esc(t("back"))} (Alt+Left)" ${st.history.length ? "" : "disabled"}>${ico("chevL", 18)}</button>
+        <button class="nav-btn" id="picker-up" title="${esc(t("up"))} (Backspace)">${ico("chevU", 18)}</button>
+        <div class="vdiv"></div>
+        ${st.pathEdit
+          ? `<input type="text" id="picker-path-input" value="${esc(st.dir)}" spellcheck="false">`
+          : `<nav id="breadcrumb" class="picker-path" title="${esc(st.dir)}">${pickerCrumbsHTML()}</nav>`}
+        <div id="search-box" class="picker-search">${ico("search", 16)}
+          <input type="text" id="picker-search" placeholder="${esc(t("searchFiles"))}"
+            value="${esc(st.query)}"></div>
+        <div class="segmented">
+          <button id="picker-view-grid" class="${st.viewMode === "grid" ? "active" : ""}" title="${esc(t("gridView"))}">${ico("grid", 17)}</button>
+          <button id="picker-view-list" class="${st.viewMode === "list" ? "active" : ""}" title="${esc(t("listView"))}">${ico("list", 17)}</button>
+        </div>
       </div>
-      <div class="picker-list" id="picker-list">${rows || `<div class="picker-empty">${esc(t("emptyFolder"))}</div>`}</div>
+      <div class="picker-head">
+        <div><h2>${esc(req.title || pickerAcceptLabel(req))}</h2>
+        <div class="sub">${req.app_id ? esc(req.app_id) + " · " : ""}${esc(st.virtual ? t(st.virtual) : baseName(st.dir))}</div></div>
+      </div>
+      <div class="picker-content" id="picker-list">${content}</div>
+      ${saveFilesNote}
+      ${req.kind === "save" ? `<div class="picker-name-row"><label>${esc(t("pickerFileName"))}</label>
+        <input type="text" id="picker-name" value="${esc(st.name)}"></div>` : ""}
+      ${st.confirm ? `<div class="picker-confirm">${esc(st.confirm)}
+        <button class="btn danger" id="picker-replace">${esc(t("replace"))}</button>
+        <button class="btn" id="picker-keep">${esc(t("cancel"))}</button></div>` : ""}
+      <div class="err" id="picker-err"></div>
+      <div class="picker-statusbar">
+        <span>${visible.length} ${esc(t("items"))} · ${folders} ${esc(t(folders === 1 ? "folderOne" : "folderMany"))}</span>
+        <span class="right">${statusRight}</span>
+      </div>
+      <div class="picker-foot">
+        <div class="picker-choices">${pickerChoicesHTML(req)}</div>
+        ${(req.filters || []).length ? `<select id="picker-filter">
+          ${req.filters.map((f, i) => `<option value="${i}" ${i === st.filterIdx ? "selected" : ""}>${esc(f.name)}</option>`).join("")}
+          </select>
+          <label class="picker-choice"><input type="checkbox" id="picker-showall"
+            ${st.showAll ? "checked" : ""}> ${esc(t("pickerShowAll"))}</label>` : ""}
+        <button class="btn" id="picker-cancel">${esc(t("cancel"))}</button>
+        <button class="btn primary" id="picker-accept">${esc(pickerAcceptLabel(req))}</button>
+      </div>
     </div>
-    ${saveFilesNote}
-    ${req.kind === "save" ? `<label>${esc(t("pickerFileName"))}</label>
-      <input type="text" id="picker-name" value="${esc(st.name)}">` : ""}
-    <div class="picker-foot">
-      <div class="picker-choices">${pickerChoicesHTML(req)}</div>
-      ${(req.filters || []).length ? `<select id="picker-filter">
-        ${req.filters.map((f, i) => `<option value="${i}" ${i === st.filterIdx ? "selected" : ""}>${esc(f.name)}</option>`).join("")}
-        </select>
-        <label class="picker-choice"><input type="checkbox" id="picker-showall"
-          ${st.showAll ? "checked" : ""}> ${esc(t("pickerShowAll"))}</label>` : ""}
-    </div>
-    ${st.confirm ? `<div class="picker-confirm">${esc(st.confirm)}
-      <button class="btn danger" id="picker-replace">${esc(t("replace"))}</button>
-      <button class="btn" id="picker-keep">${esc(t("cancel"))}</button></div>` : ""}
-    <div class="err" id="picker-err"></div>
-    <div class="actions">
-      <button class="btn" id="picker-cancel">${esc(t("cancel"))}</button>
-      <button class="btn primary" id="picker-accept">${esc(pickerAcceptLabel(req))}</button>
-    </div>`, true);
-  m.classList.add("picker-modal");
-  $("overlay").onclick = null; // klik luar tidak membatalkan dialog portal
+  </div>`;
+  o.classList.add("show");
+  o.onclick = null; // klik luar tidak membatalkan dialog portal
+  const m = o.querySelector(".picker-shell");
+  m.querySelector("#picker-back").onclick = () => pickerBack();
   m.querySelector("#picker-up").onclick = () => {
     const parent = parentPath(st.dir);
     if (parent && parent !== st.dir) pickerLoad(parent);
   };
   m.querySelectorAll("[data-place]").forEach(b =>
     b.onclick = () => pickerLoad(b.dataset.place));
+  m.querySelectorAll("[data-virtual]").forEach(b =>
+    b.onclick = () => pickerLoadVirtual(b.dataset.virtual));
+  m.querySelectorAll("[data-crumb]").forEach(b =>
+    b.onclick = () => pickerLoad(b.dataset.crumb));
+  m.querySelector("#picker-view-grid").onclick = () => { st.viewMode = "grid"; renderPicker(); };
+  m.querySelector("#picker-view-list").onclick = () => { st.viewMode = "list"; renderPicker(); };
   const search = m.querySelector("#picker-search");
   search.oninput = () => { st.query = search.value; renderPicker();
     const s2 = document.querySelector("#picker-search");
     if (s2) { s2.focus(); s2.setSelectionRange(s2.value.length, s2.value.length); } };
+  const pathInput = m.querySelector("#picker-path-input");
+  if (pathInput) {
+    pathInput.focus(); pathInput.select();
+    pathInput.onkeydown = e => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        const target = pathInput.value.trim().replace(/^file:\/\//, "");
+        st.pathEdit = false;
+        if (target) pickerLoad(target); else renderPicker();
+      } else if (e.key === "Escape") {
+        e.preventDefault(); e.stopPropagation();
+        st.pathEdit = false; renderPicker();
+      }
+    };
+    pathInput.onblur = () => { if (st.pathEdit) { st.pathEdit = false; renderPicker(); } };
+  }
   const nameInput = m.querySelector("#picker-name");
   if (nameInput) {
     nameInput.oninput = () => { st.name = nameInput.value; };
@@ -5984,6 +6139,7 @@ function renderPicker() {
   if (replace) replace.onclick = () => pickerAccept(true);
   const keep = m.querySelector("#picker-keep");
   if (keep) keep.onclick = () => { st.confirm = null; renderPicker(); };
+  scanThumbs(m.querySelector("#picker-list"));
 }
 function pickerRowClick(row, ev) {
   const st = pickerState, req = st.req;
@@ -6079,31 +6235,69 @@ function pickerAccept(confirmed) {
 }
 function pickerKey(e) {
   const st = pickerState;
-  if (e.key === "Escape") { e.preventDefault(); pickerAnswer(1, []); return; }
+  const tag = document.activeElement?.tagName;
+  const inInput = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
+  if (e.key === "Escape") {
+    if (st.pathEdit) return; // ditangani input path sendiri
+    e.preventDefault(); pickerAnswer(1, []); return;
+  }
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "l") {
+    e.preventDefault(); st.pathEdit = true; renderPicker(); return;
+  }
+  if (e.altKey && e.key === "ArrowLeft") { e.preventDefault(); pickerBack(); return; }
   if (e.key === "Enter") {
-    const tag = document.activeElement?.tagName;
-    if (tag === "SELECT" || document.activeElement?.id === "picker-search") return;
+    if (tag === "SELECT" || document.activeElement?.id === "picker-search"
+        || document.activeElement?.id === "picker-path-input") return;
     e.preventDefault();
     pickerAccept(false);
     return;
   }
-  if (e.key === "ArrowDown" || e.key === "ArrowUp") {
-    const tag = document.activeElement?.tagName;
-    if (tag === "INPUT" || tag === "SELECT") return;
+  if (inInput) return;
+  if (e.key === "Backspace") {
+    e.preventDefault();
+    const parent = parentPath(st.dir);
+    if (parent && parent !== st.dir) pickerLoad(parent);
+    return;
+  }
+  const navKeys = ["ArrowDown","ArrowUp","ArrowLeft","ArrowRight","Home","End"];
+  if (navKeys.includes(e.key)) {
     e.preventDefault();
     const rows = [...document.querySelectorAll(".picker-row")];
     if (!rows.length) return;
-    const cur = rows.findIndex(r => st.selected.has(r.dataset.path));
-    const next = rows[Math.max(0, Math.min(rows.length - 1,
-      (cur < 0 ? 0 : cur + (e.key === "ArrowDown" ? 1 : -1))))];
-    if (next) {
-      if (next.dataset.sel === "1" || next.dataset.dir === "1")
-        st.selected = new Set([next.dataset.path]);
-      st.anchor = next.dataset.path;
-      renderPicker();
-      document.querySelector(`.picker-row[data-path="${CSS.escape(next.dataset.path)}"]`)
-        ?.scrollIntoView({ block: "nearest" });
+    let cols = 1;
+    if (st.viewMode === "grid" && rows.length > 1) {
+      const top = rows[0].offsetTop;
+      cols = rows.filter(r => r.offsetTop === top).length || 1;
     }
+    const cur = rows.findIndex(r => r.dataset.path === st.anchor)
+      ?? rows.findIndex(r => st.selected.has(r.dataset.path));
+    const curIdx = cur >= 0 ? cur : rows.findIndex(r => st.selected.has(r.dataset.path));
+    let next;
+    if (e.key === "Home") next = 0;
+    else if (e.key === "End") next = rows.length - 1;
+    else if (curIdx < 0) next = 0;
+    else if (e.key === "ArrowRight") next = curIdx + 1;
+    else if (e.key === "ArrowLeft") next = curIdx - 1;
+    else if (e.key === "ArrowDown") next = curIdx + cols;
+    else next = curIdx - cols;
+    next = Math.max(0, Math.min(rows.length - 1, next));
+    const row = rows[next];
+    if (row.dataset.sel === "1" || row.dataset.dir === "1") {
+      if (st.req.kind === "save" && row.dataset.dir !== "1") st.name = baseName(row.dataset.path);
+      st.selected = new Set([row.dataset.path]);
+    }
+    st.anchor = row.dataset.path;
+    renderPicker();
+    document.querySelector(`.picker-row[data-path="${CSS.escape(row.dataset.path)}"]`)
+      ?.scrollIntoView({ block: "nearest" });
+    return;
+  }
+  // Type-ahead: ketik huruf langsung mencari.
+  if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
+    st.query = (st.query || "") + e.key;
+    renderPicker();
+    const s2 = document.querySelector("#picker-search");
+    if (s2) { s2.focus(); s2.setSelectionRange(s2.value.length, s2.value.length); }
   }
 }
 

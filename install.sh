@@ -139,6 +139,42 @@ if [ "$SET_DEFAULT" = "1" ]; then
   echo "Config: $PORTAL_CONF"
   # The portal frontend reads backend definitions and preferences at
   # startup; restart it (user service, no sudo) so dialogs switch now.
+# Floating picker window on niri: the portal picker window carries the
+  # title "Grove — <dialog title>", the main window stays "Grove" and
+  # tiled. Append the window-rule to the user's niri rules file (backed up
+  # once) only under --set-default; never touch compositor config otherwise.
+  NIRI_RULES=""
+  if [ -f "$HOME/.config/niri/cfg/rules.kdl" ]; then
+    NIRI_RULES="$HOME/.config/niri/cfg/rules.kdl"
+  elif [ -f "$HOME/.config/niri/config.kdl" ]; then
+    NIRI_RULES="$HOME/.config/niri/config.kdl"
+  fi
+  if [ -n "$NIRI_RULES" ]; then
+    # Migrate the pre-1.5.1 rule that matched the wrong app-id.
+    if grep -q 'Grove picker floating' "$NIRI_RULES" && grep -q 'app-id="io.github.zulian026.grove"' "$NIRI_RULES"; then
+      sed -i 's/app-id="io.github.zulian026.grove"/app-id="grove"/' "$NIRI_RULES"
+      echo "Fixed niri picker window-rule app-id in $NIRI_RULES"
+    fi
+    if grep -q 'Grove picker floating' "$NIRI_RULES"; then
+      echo "niri floating picker window-rule already present in $NIRI_RULES"
+    else
+      [ -f "$NIRI_RULES.bak" ] || cp "$NIRI_RULES" "$NIRI_RULES.bak"
+      cat >> "$NIRI_RULES" <<'EOF'
+
+// Grove picker floating (added by Grove install.sh --set-default)
+window-rule {
+    match app-id="grove" title=r#"^Grove — "#
+    open-floating true
+    default-column-width { fixed 960; }
+    default-window-height { fixed 620; }
+}
+EOF
+      echo "Added niri floating picker window-rule to $NIRI_RULES (backup: $NIRI_RULES.bak)"
+    fi
+  else
+    echo "Note: no niri config found; add this window-rule manually for a floating picker:"
+    echo '  window-rule { match app-id="grove" title=r#"^Grove — "#; open-floating true; }'
+  fi
   if command -v systemctl >/dev/null 2>&1; then
     systemctl --user restart xdg-desktop-portal.service 2>/dev/null \
       && echo "Restarted xdg-desktop-portal." \
@@ -150,6 +186,7 @@ else
   echo "  ./install.sh --set-default"
   echo "or: xdg-mime default grove.desktop inode/directory"
   echo "For Grove Open/Save dialogs on niri, --set-default also writes"
+  echo "  a floating window-rule for the picker into your niri rules, and"
   echo "  ~/.config/xdg-desktop-portal/niri-portals.conf"
   echo "with org.freedesktop.impl.portal.FileChooser=grove;"
 fi

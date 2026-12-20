@@ -10,7 +10,7 @@
 [![Tauri 2](https://img.shields.io/badge/Tauri-2-24C8DB?logo=tauri&logoColor=white)](https://tauri.app/)
 [![Platform](https://img.shields.io/badge/Platform-Linux-blue?logo=linux&logoColor=white)](#installation)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/Version-1.5.0-brightgreen)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/Version-1.5.1-brightgreen)](CHANGELOG.md)
 [![CI](https://github.com/zulian026/Grove-File-Manager/actions/workflows/ci.yml/badge.svg)](https://github.com/zulian026/Grove-File-Manager/actions/workflows/ci.yml)
 
 [English](README.md) · [Bahasa Indonesia](README.id.md)
@@ -120,8 +120,8 @@ Grab the tarball from the
 then:
 
 ```sh
-tar -xzf grove-v1.5.0-linux-x86_64.tar.gz
-cd grove-v1.5.0-linux-x86_64
+tar -xzf grove-v1.5.1-linux-x86_64.tar.gz
+cd grove-v1.5.1-linux-x86_64
 ./install.sh   # installs to ~/.local — no sudo
 ```
 
@@ -207,9 +207,26 @@ service override makes future D-Bus activations start Grove.
 
 File dialogs are a separate mechanism from the default file manager:
 apps ask **xdg-desktop-portal**, which forwards to a backend. Grove
-ships one (`org.freedesktop.impl.portal.FileChooser`, picker UI with
-filters, choices, multiple/directory modes, and overwrite
-confirmation). `install.sh` installs the backend definition
+ships one (`org.freedesktop.impl.portal.FileChooser`). The picker looks
+like Grove itself — sidebar (Library/Favorites/Locations), breadcrumb
+topbar with search, green-folder grid or list, status bar, and a dialog
+footer — following your theme, accent, and density, with filters,
+choices, multiple/directory modes, and overwrite confirmation. It opens
+as a floating 960x620 dialog window (title `Grove — <dialog title>`);
+on niri, `--set-default` adds this window-rule to your rules file
+(backed up once), leaving the main Grove window tiled:
+
+```kdl
+window-rule {
+    match app-id="grove" title=r#"^Grove — "#
+    open-floating true
+    default-column-width { fixed 960; }
+    default-window-height { fixed 620; }
+}
+```
+
+On sway/Hyprland, add the equivalent floating rule matching the same
+app-id and title prefix. `install.sh` installs the backend definition
 (`~/.local/share/xdg-desktop-portal/portals/grove.portal`) and its
 activation service, but does not change your portal configuration.
 `./install.sh --set-default` additionally writes, on niri:

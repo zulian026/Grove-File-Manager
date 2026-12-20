@@ -215,9 +215,10 @@ impl PortalState {
                         "picker",
                         tauri::WebviewUrl::App("index.html?picker=1".into()),
                     )
-                    .title("Grove")
-                    .inner_size(840.0, 640.0)
-                    .min_inner_size(640.0, 480.0)
+                    .title("Grove — Choose file")
+                    .inner_size(960.0, 620.0)
+                    .min_inner_size(720.0, 500.0)
+                    .center()
                     .resizable(true)
                     .build();
                     if let Err(e) = built {

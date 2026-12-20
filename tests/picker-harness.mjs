@@ -24,8 +24,8 @@ const ENTRIES = {
   "/home/user": [ entry("Downloads", true) ],
 };
 const CFG = { themeMode:"dark", lang:"en", view:"grid", defaultView:"grid", sidebar:true,
-  details:true, bookmarks:[], tags:{}, smartSeeded:true, automationSeeded:true,
-  smartFolders:[], automationRules:[], recent:[], starred:[], tabs:null,
+  details:true, bookmarks:[{name:"Sinyal",path:"/home/user/Pictures"}], tags:{}, smartSeeded:true, automationSeeded:true,
+  smartFolders:[], automationRules:[], recent:[D+"/photo.png"], starred:[D+"/sub"], tabs:null,
   restoreTabs:false, lastPath:D };
 window.__TAURI__ = { core: { convertFileSrc: p => p, invoke: async (cmd, args) => {
     switch (cmd) {
@@ -35,6 +35,8 @@ window.__TAURI__ = { core: { convertFileSrc: p => p, invoke: async (cmd, args) =
         downloads:D, documents:"/home/user/Documents", pictures:"/home/user/Pictures",
         music:"/home/user/Music", mounts:[], total:115000000000, used:80000000000 };
       case "list_dir": return ENTRIES[args.path] || [];
+      case "stat_paths": return (args.paths||[]).map(p=>{const n=p.split("/").pop();return {name:n,path:p,is_dir:!n.includes("."),size:1000,ext:n.split(".").pop(),mime:"",modified:1700001000,item_count:2};});
+      case "get_thumbnail": return null;
       case "take_pending_targets": return { actions:[], errors:[] };
       case "take_picker_request": return window.__currentReq;
       case "picker_respond": window.__answers.push(args.answer);
@@ -76,6 +78,18 @@ const tests = `
     current_filter:{ name:"Images", patterns:[[0,"*.png"]] },
     choices:[{ id:"readonly", label:"Read only", options:[], initial:"false" }] });
   ok("picker-open-shown", !!document.querySelector(".picker-modal"));
+  ok("picker-shell-sidebar", !!document.querySelector(".picker-side .brand") &&
+     document.querySelector(".picker-side").textContent.includes("LIBRARY") &&
+     document.querySelector(".picker-side").textContent.includes("FAVORITES") &&
+     document.querySelector(".picker-side").textContent.includes("Sinyal"));
+  ok("picker-grid-folder-green", !!document.querySelector(".picker-grid .card svg") &&
+     document.querySelector(".picker-grid").innerHTML.includes("#57b894"));
+  ok("picker-statusbar", document.querySelector(".picker-statusbar").textContent.includes("items"));
+  ok("picker-title-head", document.querySelector(".picker-head h2").textContent === "Pilih");
+  document.querySelector("#picker-view-list").click(); await sleep(150);
+  ok("picker-list-toggle", !!document.querySelector("table.picker-table"));
+  document.querySelector("#picker-view-grid").click(); await sleep(150);
+  ok("picker-grid-toggle", !!document.querySelector(".picker-grid"));
   ok("filter-dims-nonmatching", row("notes.txt").classList.contains("dim"));
   row("notes.txt").click(); await sleep(120);
   ok("dimmed-not-selectable", !row("notes.txt").classList.contains("selected"));
@@ -91,7 +105,7 @@ const tests = `
   await show({ kind:"open", directory:true, title:"Pilih folder" });
   row("sub").dispatchEvent(new MouseEvent("dblclick", { bubbles:true }));
   await sleep(350);
-  ok("directory-navigated", document.querySelector(".picker-path").textContent === D + "/sub");
+  ok("directory-navigated", document.querySelector(".picker-path").title === D + "/sub" && document.querySelector(".picker-path").textContent.includes("sub"));
   document.querySelector("#picker-accept").click(); await sleep(250);
   a = window.__answers.at(-1);
   ok("directory-answer-current", a?.response === 0 && a?.paths[0] === D + "/sub");
@@ -126,6 +140,14 @@ const tests = `
   a = window.__answers.at(-1);
   ok("savefiles-answer", a?.response === 0 &&
      JSON.stringify(a?.paths) === JSON.stringify([D + "/a.pdf", D + "/b.csv"]));
+
+  // 5b. Sidebar Recent menampilkan entri recent.
+  await show({ kind:"open" });
+  document.querySelector("[data-virtual='recent']").click(); await sleep(350);
+  ok("picker-recent", !!row("photo.png") &&
+     document.querySelector(".picker-path").textContent.includes("Recent"));
+  document.dispatchEvent(new KeyboardEvent("keydown", { key:"Escape", bubbles:true }));
+  await sleep(250);
 
   // 6. Esc = batal response 1.
   await show({ kind:"open" });

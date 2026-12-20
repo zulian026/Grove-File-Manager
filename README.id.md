@@ -197,7 +197,7 @@ bila ada yang gagal. Override Chrome dengan `CHROME=/path/ke/chrome`.
   service ke `~/.local/share/dbus-1/services/`, dan hanya mengubah default
   bila diberi flag eksplisit `./install.sh --set-default`.
 
-## Dialog Open/Save portal FileChooser (v1.5.0)
+## Dialog Open/Save portal FileChooser (v1.5.0, UI floating v1.5.1)
 - Dialog pilih file/folder aplikasi lain (download, Save As, Upload)
   diatur xdg-desktop-portal, bukan MIME/FileManager1. Grove kini backend
   `org.freedesktop.impl.portal.FileChooser`
@@ -205,8 +205,25 @@ bila ada yang gagal. Override Chrome dengan `CHROME=/path/ke/chrome`.
   directory, filters, choices, current_folder), `SaveFile` (nama bisa
   diedit, konfirmasi timpa), `SaveFiles` (pilih folder tujuan, konfirmasi
   konflik), `Request.Close` membatalkan, antrean FIFO untuk request
-  bersamaan. UI picker memakai tema/aksen Grove, sidebar tempat, search,
-  bahasa English/Indonesia; Esc batal, Enter konfirmasi.
+  bersamaan. UI picker seperti Grove utama: sidebar
+  Library/Favorites/Locations, topbar breadcrumb + search, grid folder
+  hijau/list, status bar, footer dialog; tema/aksen/kepadatan mengikuti
+  config, bahasa English/Indonesia; Esc batal, Enter konfirmasi,
+  Ctrl+L path, panah navigasi grid/list.
+- Jendela picker floating 960x620 berjudul `Grove — <judul dialog>`
+  (jendela utama tetap "Grove" tiled). Di niri, `--set-default`
+  menambahkan window-rule berikut ke file rules niri (backup sekali);
+  di sway/Hyprland tambahkan rule floating setara dengan app-id dan
+  awalan judul yang sama:
+
+  ```kdl
+  window-rule {
+      match app-id="grove" title=r#"^Grove — "#
+      open-floating true
+      default-column-width { fixed 960; }
+      default-window-height { fixed 620; }
+  }
+  ```
 - `assets/grove.portal` + service aktivasi `grove --portal-service`.
   `install.sh` memasang keduanya ke
   `~/.local/share/xdg-desktop-portal/portals/` dan
