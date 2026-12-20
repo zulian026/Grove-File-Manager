@@ -196,3 +196,27 @@ bila ada yang gagal. Override Chrome dengan `CHROME=/path/ke/chrome`.
   aplikasi yang binary-nya tidak ada di PATH sesi), memasang override
   service ke `~/.local/share/dbus-1/services/`, dan hanya mengubah default
   bila diberi flag eksplisit `./install.sh --set-default`.
+
+## Dialog Open/Save portal FileChooser (v1.5.0)
+- Dialog pilih file/folder aplikasi lain (download, Save As, Upload)
+  diatur xdg-desktop-portal, bukan MIME/FileManager1. Grove kini backend
+  `org.freedesktop.impl.portal.FileChooser`
+  (`org.freedesktop.impl.portal.desktop.grove`): `OpenFile` (multiple,
+  directory, filters, choices, current_folder), `SaveFile` (nama bisa
+  diedit, konfirmasi timpa), `SaveFiles` (pilih folder tujuan, konfirmasi
+  konflik), `Request.Close` membatalkan, antrean FIFO untuk request
+  bersamaan. UI picker memakai tema/aksen Grove, sidebar tempat, search,
+  bahasa English/Indonesia; Esc batal, Enter konfirmasi.
+- `assets/grove.portal` + service aktivasi `grove --portal-service`.
+  `install.sh` memasang keduanya ke
+  `~/.local/share/xdg-desktop-portal/portals/` dan
+  `~/.local/share/dbus-1/services/`; hanya dengan flag eksplisit
+  `--set-default` ia menulis
+  `~/.config/xdg-desktop-portal/niri-portals.conf`
+  (`org.freedesktop.impl.portal.FileChooser=grove;`, baris preferred lain
+  dipertahankan, config lama di-backup sekali) lalu me-restart service
+  portal user. Catatan: sebagian aplikasi (terutama browser Chromium)
+  hanya memakai portal bila diarahkan; selebihnya tetap dialog GTK
+  bawaannya.
+- Uji: `node tests/picker-harness.mjs` (open/filter/choices/directory/
+  multiple/save/timpa/save-files/Esc).

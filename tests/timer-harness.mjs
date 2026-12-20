@@ -131,7 +131,7 @@ const tests = `
 
 const page = html
   .replace(/<script src="app\.js"><\/script>/, "")
-  .replace("</body>", `<script>${mock}</script><script>${appJs}</script><script>${tests}</script></body>`);
+  .replace("</body>", () => `<script>${mock}</script><script>${appJs}</script><script>${tests}</script></body>`);
 const tmp = join(tmpdir(), "grove-timer-harness.html");
 writeFileSync(tmp, page);
 

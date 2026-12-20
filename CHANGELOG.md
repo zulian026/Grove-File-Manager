@@ -4,6 +4,27 @@ All notable changes to Grove are documented here. Versions before 1.4.1 were
 developed locally and are summarized from the project notes; 1.4.1 is the
 first public release on GitHub.
 
+## [1.5.0] - 2026-12-20
+
+### Added
+- xdg-desktop-portal FileChooser backend
+  (`org.freedesktop.impl.portal.FileChooser` on
+  `org.freedesktop.impl.portal.desktop.grove`): Open/Save/Upload dialogs
+  from other apps can now use Grove. `OpenFile` (multiple, directory,
+  filters, choices, current folder), `SaveFile` (editable name, overwrite
+  confirmation), and `SaveFiles` (choose destination folder, conflict
+  confirmation), with the portal `Request.Close` cancellation and a FIFO
+  queue for concurrent requests. The picker reuses Grove's theme/accent,
+  places sidebar, search, and English/Indonesian UI.
+- `assets/grove.portal` and the backend D-Bus activation service
+  (`grove --portal-service`). `install.sh` installs both; only with the
+  explicit `--set-default` flag does it also write
+  `~/.config/xdg-desktop-portal/niri-portals.conf` (preserving other
+  preferred lines, backing up the old config once) and restart the user
+  portal service. Note: some apps (notably Chromium-based browsers) only
+  use the portal when configured to; others keep their built-in GTK
+  dialog regardless of the backend.
+
 ## [1.4.2] - 2026-12-20
 
 ### Added

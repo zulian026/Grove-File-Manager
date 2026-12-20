@@ -313,6 +313,11 @@ const I18N = {
     compact:"Compact", comfortable:"Comfortable",
     accentGrove:"Grove", accentTeal:"Teal", accentBlue:"Blue", accentPurple:"Purple",
     accentOrange:"Orange", accentRed:"Red", openHome:"Open Home",
+    pickerSelect:"Select", pickerSaveHere:"Save here", pickerFileName:"File name",
+    pickerShowAll:"Show all files", pickerOverwrite:"already exists. Replace it?",
+    pickerOverwriteMany:"file(s) already exist here. Replace them?",
+    pickerChooseFolder:"Choose this folder", pickerSavingFiles:"Files to save",
+    pickerNoSelection:"Select a file first", pickerNameRequired:"Enter a file name",
   },
   id: { library:"PUSTAKA", favorites:"FAVORIT", locations:"LOKASI", tags:"TAG",
     home:"Beranda", recent:"Terakhir", starred:"Berbintang", trash:"Sampah", projects:"Projects",
@@ -491,6 +496,11 @@ const I18N = {
     compact:"Rapat", comfortable:"Lega",
     accentGrove:"Grove", accentTeal:"Teal", accentBlue:"Biru", accentPurple:"Ungu",
     accentOrange:"Oranye", accentRed:"Merah", openHome:"Buka Beranda",
+    pickerSelect:"Pilih", pickerSaveHere:"Simpan di sini", pickerFileName:"Nama file",
+    pickerShowAll:"Tampilkan semua file", pickerOverwrite:"sudah ada. Timpa file itu?",
+    pickerOverwriteMany:"file sudah ada di sini. Timpa file-file itu?",
+    pickerChooseFolder:"Pilih folder ini", pickerSavingFiles:"File yang disimpan",
+    pickerNoSelection:"Pilih file dulu", pickerNameRequired:"Isi nama file",
   },
 };
 function t(key) {
@@ -2730,6 +2740,7 @@ function showMenu(x, y, items, opts = {}) {
   if (anchor) menu.querySelector("button:not(:disabled)")?.focus({ preventScroll: true });
 }
 const modalOpen = () => $("overlay").classList.contains("show") || ql.open;
+let pickerState = null; // dialog portal FileChooser yang sedang tampil
 function showModal(html, wide = false) {
   const o = $("overlay");
   o.innerHTML = `<div class="modal ${wide ? "wide" : ""}">${html}</div>`;
@@ -4575,6 +4586,7 @@ if (IS_BROWSER) document.addEventListener("keydown", e => {
     else if (e.key === "ArrowLeft") { e.preventDefault(); qlStep(-1); }
     return;
   }
+  if (pickerState) { pickerKey(e); return; }
   const tag = document.activeElement?.tagName;
   if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "g") { e.preventDefault(); toggleGitPanel(); return; }
   if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "f") { e.preventDefault(); codeSearchDialog(); return; }
@@ -5782,11 +5794,325 @@ async function drainOpenTargets() {
     if (pending) await applyOpenActions(pending.actions, pending.errors);
   } finally { openTargetsBusy = false; }
 }
+
+/* ---------------- portal FileChooser picker (v1.5.0) ----------------
+   Dialog Open/Save untuk aplikasi lain lewat xdg-desktop-portal.
+   Backend mengantrekan PickerRequest; frontend menampilkannya sebagai
+   modal picker dan menjawab lewat picker_respond. Esc = batal
+   (response 1), Enter = konfirmasi. */
+function pickerFilterMatch(filter, e) {
+  if (!filter || !filter.patterns || !filter.patterns.length) return true;
+  return filter.patterns.some(([kind, pat]) => {
+    if (kind === 1) { // MIME
+      if (pat.endsWith("/*")) return (e.mime || "").startsWith(pat.slice(0, -1));
+      return e.mime === pat;
+    }
+    return globMatch(pat, e.name);
+  });
+}
+function pickerAcceptLabel(req) {
+  const raw = (req.accept_label || "").replace(/_/g, "");
+  if (raw) return raw;
+  if (req.kind === "save" || req.kind === "save-files") return t("save");
+  if (req.directory) return t("pickerChooseFolder");
+  return t("pickerSelect");
+}
+async function drainPicker() {
+  if (pickerState) return;
+  const req = await invoke("take_picker_request").catch(() => null);
+  if (req) showPicker(req);
+}
+function initPicker() {
+  if (window.__TAURI__ && window.__TAURI__.event) {
+    window.__TAURI__.event.listen("picker-request", () => drainPicker());
+    window.__TAURI__.event.listen("picker-cancelled", ev => {
+      if (pickerState && pickerState.req.id === ev.payload) {
+        pickerState = null;
+        hideModal();
+        drainPicker();
+      }
+    });
+  }
+  drainPicker();
+}
+function showPicker(req) {
+  let dir = req.current_folder || home.home;
+  let name = req.current_name || "";
+  if (req.current_file) {
+    dir = parentPath(req.current_file) || dir;
+    if (!name) name = baseName(req.current_file);
+  }
+  const filterIdx = Math.max(0, (req.filters || []).findIndex(f =>
+    req.current_filter && f.name === req.current_filter.name));
+  pickerState = { req, dir, entries: [], selected: new Set(), filterIdx,
+                  showAll: false, query: "", name, confirm: null,
+                  choiceValues: (req.choices || []).map(c => c.initial) };
+  renderPicker();
+  pickerLoad(dir);
+}
+async function pickerLoad(dir) {
+  const st = pickerState;
+  if (!st) return;
+  let entries;
+  try {
+    entries = await invoke("list_dir", { path: dir, showHidden: !!cfg.showHidden });
+  } catch {
+    if (dir !== home.home) return pickerLoad(home.home);
+    entries = [];
+  }
+  if (pickerState !== st) return;
+  st.dir = dir;
+  st.entries = entries.slice().sort((a, b) =>
+    (b.is_dir - a.is_dir) || a.name.localeCompare(b.name));
+  st.selected = new Set([...st.selected].filter(p => parentPath(p) === dir));
+  renderPicker();
+}
+function pickerSelectable(e) {
+  const st = pickerState, req = st.req;
+  if (req.kind === "save-files") return false;
+  if (req.directory) return e.is_dir;
+  if (e.is_dir) return false;
+  if (req.kind === "save") return true;
+  const filter = (req.filters || [])[st.filterIdx];
+  return st.showAll || pickerFilterMatch(filter, e);
+}
+function pickerChoicesHTML(req) {
+  const values = pickerState.choiceValues || [];
+  return (req.choices || []).map((c, i) => {
+    if (!c.options || !c.options.length)
+      return `<label class="picker-choice"><input type="checkbox" data-choice="${i}"
+        ${values[i] === "true" ? "checked" : ""}> ${esc(c.label)}</label>`;
+    return `<label class="picker-choice">${esc(c.label)}
+      <select data-choice="${i}">${c.options.map(([v, l]) =>
+        `<option value="${esc(v)}" ${v === values[i] ? "selected" : ""}>${esc(l)}</option>`).join("")}
+      </select></label>`;
+  }).join("");
+}
+function renderPicker() {
+  const st = pickerState;
+  if (!st) return;
+  const req = st.req;
+  const places = [
+    [t("home"), home.home], [t("downloads"), home.downloads],
+    [t("documents"), home.documents], [t("pictures"), home.pictures],
+    [t("music"), home.music], [t("projects"), home.projects],
+  ].filter(([, p], i, a) => p && a.findIndex(x => x[1] === p) === i);
+  const filter = (req.filters || [])[st.filterIdx];
+  const rows = st.entries
+    .filter(e => !st.query || e.name.toLowerCase().includes(st.query.toLowerCase()))
+    .map(e => {
+      const selectable = pickerSelectable(e);
+      const dim = !e.is_dir && req.kind === "open" && !req.directory &&
+        filter && !st.showAll && !pickerFilterMatch(filter, e);
+      return `<button class="picker-row ${st.selected.has(e.path) ? "selected" : ""} ${dim ? "dim" : ""}"
+        data-path="${esc(e.path)}" data-dir="${e.is_dir ? 1 : 0}" data-sel="${selectable ? 1 : 0}">
+        ${ico(e.is_dir ? "folder" : "file", 18)}
+        <span class="picker-name">${esc(e.name)}</span>
+        <span class="picker-meta">${e.is_dir ? "" : esc(fmtSize(e.size))}</span>
+      </button>`;
+    }).join("");
+  const saveFilesNote = req.kind === "save-files"
+    ? `<div class="picker-note">${esc(t("pickerSavingFiles"))}: ${req.files.map(esc).join(", ")}</div>` : "";
+  const m = showModal(`
+    <h3>${esc(req.title || pickerAcceptLabel(req))}</h3>
+    ${req.app_id ? `<div class="picker-app">${esc(req.app_id)}</div>` : ""}
+    <div class="picker-bar">
+      <button class="icon-btn" id="picker-up" title="${esc(t("up"))}">${ico("chevU", 18)}</button>
+      <div class="picker-path" title="${esc(st.dir)}">${esc(st.dir)}</div>
+      <input type="text" id="picker-search" placeholder="${esc(t("searchFiles"))}"
+        value="${esc(st.query)}">
+    </div>
+    <div class="picker-body">
+      <div class="picker-places">${places.map(([label, p]) =>
+        `<button data-place="${esc(p)}" class="${p === st.dir ? "active" : ""}">${esc(label)}</button>`).join("")}
+      </div>
+      <div class="picker-list" id="picker-list">${rows || `<div class="picker-empty">${esc(t("emptyFolder"))}</div>`}</div>
+    </div>
+    ${saveFilesNote}
+    ${req.kind === "save" ? `<label>${esc(t("pickerFileName"))}</label>
+      <input type="text" id="picker-name" value="${esc(st.name)}">` : ""}
+    <div class="picker-foot">
+      <div class="picker-choices">${pickerChoicesHTML(req)}</div>
+      ${(req.filters || []).length ? `<select id="picker-filter">
+        ${req.filters.map((f, i) => `<option value="${i}" ${i === st.filterIdx ? "selected" : ""}>${esc(f.name)}</option>`).join("")}
+        </select>
+        <label class="picker-choice"><input type="checkbox" id="picker-showall"
+          ${st.showAll ? "checked" : ""}> ${esc(t("pickerShowAll"))}</label>` : ""}
+    </div>
+    ${st.confirm ? `<div class="picker-confirm">${esc(st.confirm)}
+      <button class="btn danger" id="picker-replace">${esc(t("replace"))}</button>
+      <button class="btn" id="picker-keep">${esc(t("cancel"))}</button></div>` : ""}
+    <div class="err" id="picker-err"></div>
+    <div class="actions">
+      <button class="btn" id="picker-cancel">${esc(t("cancel"))}</button>
+      <button class="btn primary" id="picker-accept">${esc(pickerAcceptLabel(req))}</button>
+    </div>`, true);
+  m.classList.add("picker-modal");
+  $("overlay").onclick = null; // klik luar tidak membatalkan dialog portal
+  m.querySelector("#picker-up").onclick = () => {
+    const parent = parentPath(st.dir);
+    if (parent && parent !== st.dir) pickerLoad(parent);
+  };
+  m.querySelectorAll("[data-place]").forEach(b =>
+    b.onclick = () => pickerLoad(b.dataset.place));
+  const search = m.querySelector("#picker-search");
+  search.oninput = () => { st.query = search.value; renderPicker();
+    const s2 = document.querySelector("#picker-search");
+    if (s2) { s2.focus(); s2.setSelectionRange(s2.value.length, s2.value.length); } };
+  const nameInput = m.querySelector("#picker-name");
+  if (nameInput) {
+    nameInput.oninput = () => { st.name = nameInput.value; };
+    if (!st.name) nameInput.focus();
+  }
+  const filterSel = m.querySelector("#picker-filter");
+  if (filterSel) filterSel.onchange = () => { st.filterIdx = +filterSel.value; renderPicker(); };
+  m.querySelectorAll("[data-choice]").forEach(el => {
+    el.onchange = () => {
+      st.choiceValues[+el.dataset.choice] =
+        el.type === "checkbox" ? String(el.checked) : el.value;
+    };
+  });
+  const showAll = m.querySelector("#picker-showall");
+  if (showAll) showAll.onchange = () => { st.showAll = showAll.checked; renderPicker(); };
+  m.querySelectorAll(".picker-row").forEach(row => {
+    row.onclick = ev => pickerRowClick(row, ev);
+    row.ondblclick = () => pickerRowActivate(row);
+  });
+  m.querySelector("#picker-cancel").onclick = () => pickerAnswer(1, []);
+  m.querySelector("#picker-accept").onclick = () => pickerAccept(false);
+  const replace = m.querySelector("#picker-replace");
+  if (replace) replace.onclick = () => pickerAccept(true);
+  const keep = m.querySelector("#picker-keep");
+  if (keep) keep.onclick = () => { st.confirm = null; renderPicker(); };
+}
+function pickerRowClick(row, ev) {
+  const st = pickerState, req = st.req;
+  const path = row.dataset.path, isDir = row.dataset.dir === "1";
+  if (req.kind === "save" && !isDir) {
+    st.name = baseName(path);
+    st.selected = new Set([path]);
+    renderPicker();
+    return;
+  }
+  if (row.dataset.sel !== "1") {
+    if (!isDir) return;
+    if (req.directory) { /* folder terpilih di bawah */ }
+    else return;
+  }
+  if (req.multiple && (ev.ctrlKey || ev.metaKey)) {
+    st.selected.has(path) ? st.selected.delete(path) : st.selected.add(path);
+  } else if (req.multiple && ev.shiftKey && st.anchor) {
+    const paths = st.entries.filter(pickerSelectable).map(e => e.path);
+    const a = paths.indexOf(st.anchor), b = paths.indexOf(path);
+    if (a >= 0 && b >= 0)
+      paths.slice(Math.min(a, b), Math.max(a, b) + 1).forEach(p => st.selected.add(p));
+  } else {
+    st.selected = new Set([path]);
+  }
+  st.anchor = path;
+  renderPicker();
+}
+function pickerRowActivate(row) {
+  const st = pickerState;
+  if (row.dataset.dir === "1" && !(st.req.directory && st.selected.has(row.dataset.path)
+      && st._lastDbl === row.dataset.path)) {
+    // Double-click folder: masuk. Di mode directory, klik pertama
+    // memilih; double-click berikutnya pada folder yang sama masuk,
+    // tombol Pilih yang mengonfirmasi folder terpilih.
+    pickerLoad(row.dataset.path);
+    return;
+  }
+  if (row.dataset.sel === "1") {
+    st.selected = new Set([row.dataset.path]);
+    pickerAccept(false);
+  }
+}
+function pickerError(msg) {
+  const err = document.querySelector("#picker-err");
+  if (err) { err.textContent = msg; err.style.display = "block"; }
+}
+function pickerChoices() {
+  const st = pickerState;
+  return (st.req.choices || []).map((c, i) =>
+    [c.id, (st.choiceValues || [])[i] ?? c.initial]);
+}
+async function pickerAnswer(response, paths) {
+  const st = pickerState;
+  if (!st) return;
+  const req = st.req;
+  const answer = { id: req.id, response, paths,
+    choices: response === 0 ? pickerChoices() : [],
+    current_filter: response === 0 ? (req.filters || [])[st.filterIdx] || null : null };
+  pickerState = null;
+  hideModal();
+  await invoke("picker_respond", { answer }).catch(() => {});
+  drainPicker();
+}
+function pickerAccept(confirmed) {
+  const st = pickerState, req = st.req;
+  if (!st) return;
+  if (req.kind === "save") {
+    const name = (st.name || "").trim();
+    if (!name || name.includes("/")) return pickerError(t("pickerNameRequired"));
+    const target = (st.dir === "/" ? "" : st.dir) + "/" + name;
+    const exists = st.entries.some(e => e.path === target);
+    if (exists && !confirmed) {
+      st.confirm = `${name} ${t("pickerOverwrite")}`;
+      return renderPicker();
+    }
+    return pickerAnswer(0, [target]);
+  }
+  if (req.kind === "save-files") {
+    const targets = req.files.map(n => (st.dir === "/" ? "" : st.dir) + "/" + n);
+    const conflicts = targets.filter(p => st.entries.some(e => e.path === p));
+    if (conflicts.length && !confirmed) {
+      st.confirm = `${conflicts.length} ${t("pickerOverwriteMany")}`;
+      return renderPicker();
+    }
+    return pickerAnswer(0, targets);
+  }
+  // open
+  let paths = [...st.selected];
+  if (!paths.length && req.directory) paths = [st.dir];
+  if (!paths.length) return pickerError(t("pickerNoSelection"));
+  pickerAnswer(0, paths);
+}
+function pickerKey(e) {
+  const st = pickerState;
+  if (e.key === "Escape") { e.preventDefault(); pickerAnswer(1, []); return; }
+  if (e.key === "Enter") {
+    const tag = document.activeElement?.tagName;
+    if (tag === "SELECT" || document.activeElement?.id === "picker-search") return;
+    e.preventDefault();
+    pickerAccept(false);
+    return;
+  }
+  if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+    const tag = document.activeElement?.tagName;
+    if (tag === "INPUT" || tag === "SELECT") return;
+    e.preventDefault();
+    const rows = [...document.querySelectorAll(".picker-row")];
+    if (!rows.length) return;
+    const cur = rows.findIndex(r => st.selected.has(r.dataset.path));
+    const next = rows[Math.max(0, Math.min(rows.length - 1,
+      (cur < 0 ? 0 : cur + (e.key === "ArrowDown" ? 1 : -1))))];
+    if (next) {
+      if (next.dataset.sel === "1" || next.dataset.dir === "1")
+        st.selected = new Set([next.dataset.path]);
+      st.anchor = next.dataset.path;
+      renderPicker();
+      document.querySelector(`.picker-row[data-path="${CSS.escape(next.dataset.path)}"]`)
+        ?.scrollIntoView({ block: "nearest" });
+    }
+  }
+}
+
 function initOpenTargets() {
   if (window.__TAURI__ && window.__TAURI__.event)
     window.__TAURI__.event.listen("open-targets", () => drainOpenTargets());
 }
 
+const PICKER_ONLY = IS_BROWSER && /[?&]picker=1/.test(location.search);
 async function init() {
   try {
     const loaded = JSON.parse(await invoke("load_config"));
@@ -5809,6 +6135,16 @@ async function init() {
   if (!["compact", "comfortable"].includes(cfg.density)) cfg.density = "comfortable";
   applyTheme();
   home = await invoke("home_info");
+  if (PICKER_ONLY) {
+    document.body.classList.add("picker-only");
+    initPicker();
+    if (window.__TAURI__?.window?.getCurrentWindow) {
+      window.__TAURI__.window.getCurrentWindow().onCloseRequested(async e => {
+        if (pickerState) { e.preventDefault(); await pickerAnswer(1, []); }
+      }).catch(() => {});
+    }
+    return;
+  }
   ensureV13Cfg();
   initStatic();
   initRunEvents();
@@ -5843,6 +6179,9 @@ if (typeof window !== "undefined") window.__groveTest = {
   idleTimerOn: () => !!idleTimer,
   isIdleTrimmed: () => idleTrimmed,
   markActivity,
+  picker: () => pickerState,
+  pickerFilterMatch,
+  globMatch,
 };
 if (IS_BROWSER) init().catch(showFatalError);
 if (typeof module !== "undefined" && module.exports) {

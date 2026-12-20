@@ -10,6 +10,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{Emitter, Manager, State};
 
 mod integration;
+mod portal;
 
 #[derive(Serialize, Clone)]
 struct Entry {
@@ -1574,7 +1575,7 @@ pub(crate) fn percent_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-fn file_uri(path: &Path) -> String {
+pub(crate) fn file_uri(path: &Path) -> String {
     format!(
         "file://{}",
         percent_encode(&absolutize(path).to_string_lossy())
@@ -7863,6 +7864,39 @@ fn take_pending_targets(
     state.take_pending()
 }
 
+/// Dialog portal FileChooser yang sedang menunggu jawaban (bila ada).
+#[tauri::command]
+fn take_picker_request(
+    state: State<'_, Arc<integration::IntegrationState>>,
+) -> Option<portal::PickerRequest> {
+    state.portal.current_request()
+}
+
+#[derive(serde::Deserialize)]
+struct PickerAnswer {
+    id: u64,
+    response: u32,
+    paths: Vec<String>,
+    choices: Vec<(String, String)>,
+    current_filter: Option<portal::PickerFilter>,
+}
+
+#[tauri::command]
+fn picker_respond(
+    state: State<'_, Arc<integration::IntegrationState>>,
+    answer: PickerAnswer,
+) -> bool {
+    state.portal.respond(
+        answer.id,
+        portal::PickerOutcome {
+            response: answer.response,
+            paths: answer.paths,
+            choices: answer.choices,
+            current_filter: answer.current_filter,
+        },
+    )
+}
+
 pub fn run() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let cli = integration::parse_cli(&args);
@@ -8004,7 +8038,9 @@ pub fn run() {
             automation_preview,
             automation_apply,
             trim_memory,
-            take_pending_targets
+            take_pending_targets,
+            take_picker_request,
+            picker_respond
         ])
         .run(tauri::generate_context!())
         .expect("error while running Grove");

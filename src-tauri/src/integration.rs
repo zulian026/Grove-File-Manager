@@ -84,6 +84,7 @@ pub struct IntegrationState {
     pending: Mutex<PendingTargets>,
     app: Mutex<Option<AppHandle>>,
     pub dbus_service: bool,
+    pub portal: Arc<crate::portal::PortalState>,
 }
 
 impl IntegrationState {
@@ -92,10 +93,12 @@ impl IntegrationState {
             pending: Mutex::new(PendingTargets::default()),
             app: Mutex::new(None),
             dbus_service,
+            portal: crate::portal::PortalState::new(),
         })
     }
 
     pub fn set_app(&self, app: AppHandle) {
+        self.portal.set_app(app.clone());
         if let Ok(mut slot) = self.app.lock() {
             *slot = Some(app);
         }
@@ -125,11 +128,16 @@ impl IntegrationState {
 }
 
 fn raise_window(app: &AppHandle) {
-    if let Some(window) = app.get_webview_window("main") {
-        let _ = window.show();
-        let _ = window.unminimize();
-        let _ = window.set_focus();
-    }
+    // Di main thread, fire-and-forget: operasi jendela tidak boleh
+    // memblokir balasan D-Bus pemanggil.
+    let app2 = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if let Some(window) = app2.get_webview_window("main") {
+            let _ = window.show();
+            let _ = window.unminimize();
+            let _ = window.set_focus();
+        }
+    });
 }
 
 // ------------------------------------------------------------ CLI parsing
@@ -160,6 +168,9 @@ Arguments:
 Options:
       --dbus-service  Run as org.freedesktop.FileManager1 D-Bus service
                       (window appears on the first Show* call)
+      --portal-service
+                      Run as xdg-desktop-portal FileChooser backend
+                      (window appears on the first Open/Save dialog)
   -h, --help          Print this help
   -V, --version       Print version";
 
@@ -180,7 +191,9 @@ pub fn parse_cli(args: &[String]) -> Cli {
             "-V" | "--version" => {
                 return Cli { targets, dbus_service, action: CliAction::Version };
             }
-            "--dbus-service" | "--gapplication-service" => dbus_service = true,
+            "--dbus-service" | "--gapplication-service" | "--portal-service" => {
+                dbus_service = true
+            }
             _ if arg.starts_with('-') && arg.len() > 1 && !Path::new(arg).exists() => {
                 return Cli {
                     targets,
@@ -465,6 +478,25 @@ pub fn spawn(state: Arc<IntegrationState>, targets: Vec<String>) -> Startup {
                 .object_server()
                 .at(FILEMANAGER_PATH, FileManagerIface { state: state.clone() })
                 .await;
+            // Backend xdg-desktop-portal FileChooser: Grove yang sudah
+            // jalan memegang nama portal, jadi aktivasi D-Bus dialog
+            // Open/Save langsung masuk ke instance ini.
+            let _ = conn
+                .object_server()
+                .at(
+                    crate::portal::PORTAL_PATH,
+                    crate::portal::FileChooserIface::new(state.portal.clone()),
+                )
+                .await;
+            let portal_name = env_name("GROVE_PORTAL_NAME", crate::portal::PORTAL_NAME);
+            if matches!(
+                request_name(&proxy, &portal_name).await,
+                Ok(zbus::fdo::RequestNameReply::PrimaryOwner)
+            ) {
+                eprintln!("Grove D-Bus: {portal_name} aktif");
+            } else {
+                eprintln!("Grove D-Bus: {portal_name} sedang dipegang proses lain");
+            }
             let fm_name = env_name("GROVE_FILEMANAGER_NAME", FILEMANAGER_NAME);
             let mut fm_owned = matches!(
                 request_name(&proxy, &fm_name).await,

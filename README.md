@@ -10,7 +10,7 @@
 [![Tauri 2](https://img.shields.io/badge/Tauri-2-24C8DB?logo=tauri&logoColor=white)](https://tauri.app/)
 [![Platform](https://img.shields.io/badge/Platform-Linux-blue?logo=linux&logoColor=white)](#installation)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/Version-1.4.2-brightgreen)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/Version-1.5.0-brightgreen)](CHANGELOG.md)
 [![CI](https://github.com/zulian026/Grove-File-Manager/actions/workflows/ci.yml/badge.svg)](https://github.com/zulian026/Grove-File-Manager/actions/workflows/ci.yml)
 
 [English](README.md) · [Bahasa Indonesia](README.id.md)
@@ -120,8 +120,8 @@ Grab the tarball from the
 then:
 
 ```sh
-tar -xzf grove-v1.4.2-linux-x86_64.tar.gz
-cd grove-v1.4.2-linux-x86_64
+tar -xzf grove-v1.5.0-linux-x86_64.tar.gz
+cd grove-v1.5.0-linux-x86_64
 ./install.sh   # installs to ~/.local — no sudo
 ```
 
@@ -202,6 +202,30 @@ running window instead of stacking new ones. If another file manager
 `org.freedesktop.FileManager1`, "Show in Folder" keeps using it until it
 exits; Grove then takes the name over automatically, and the installed
 service override makes future D-Bus activations start Grove.
+
+### Open/Save dialogs (xdg-desktop-portal FileChooser)
+
+File dialogs are a separate mechanism from the default file manager:
+apps ask **xdg-desktop-portal**, which forwards to a backend. Grove
+ships one (`org.freedesktop.impl.portal.FileChooser`, picker UI with
+filters, choices, multiple/directory modes, and overwrite
+confirmation). `install.sh` installs the backend definition
+(`~/.local/share/xdg-desktop-portal/portals/grove.portal`) and its
+activation service, but does not change your portal configuration.
+`./install.sh --set-default` additionally writes, on niri:
+
+```ini
+# ~/.config/xdg-desktop-portal/niri-portals.conf
+[preferred]
+org.freedesktop.impl.portal.FileChooser=grove;
+```
+
+(preserving other preferred lines, backing up the old file once) and
+restarts the user portal service. On other compositors, add the same
+line to `~/.config/xdg-desktop-portal/<desktop>-portals.conf` or
+`portals.conf`. Note that some apps — notably Chromium-based browsers —
+only use the portal when configured to; otherwise they keep showing
+their built-in GTK dialog no matter which backend is installed.
 
 ## Keyboard shortcuts
 
