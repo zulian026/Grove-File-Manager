@@ -898,6 +898,8 @@ function pushHistory() {
   histIdx = history.length - 1;
 }
 async function navigate(next, record = true) {
+  // Folder dibuka lagi: thumbnail yang tadi gagal dicoba ulang.
+  for (const [k, v] of [...thumbCache]) if (v && v.failed) thumbCache.delete(k);
   if (next.kind === "archive" && !(view.kind === "archive" && view.path === next.path)) archiveCache = null;
   view = next;
   pendingAnim = true;
@@ -1734,7 +1736,13 @@ function thumbSet(path, val) {
 }
 let thumbActive = 0;
 function requestThumb(path) {
-  if (!path || thumbCache.has(path) || thumbPending.has(path)) return;
+  if (!path || thumbPending.has(path)) return;
+  const cached = thumbCache.get(path);
+  if (cached && !cached.failed) return;
+  // Kegagalan tidak di-cache selamanya: coba lagi setelah jeda singkat
+  // (folder dibuka lagi / render berikutnya), bukan ikon rusak permanen.
+  if (cached && cached.failed && Date.now() - cached.failedAt < 15000) return;
+  if (cached) thumbCache.delete(path);
   thumbPending.add(path);
   thumbQueue.push(path);
   processThumbQueue();
@@ -1749,9 +1757,10 @@ function processThumbQueue() {
     }
     thumbActive++;
     invoke("get_thumbnail", { path })
-      .then(r => thumbSet(path, r && (r.thumb || r.duration != null)
-        ? { thumb: r.thumb || null, duration: r.duration ?? null } : null))
-      .catch(() => thumbSet(path, null))
+      .then(r => thumbSet(path, r && (r.thumb_data || r.thumb || r.duration != null)
+        ? { thumb: r.thumb || null, thumbData: r.thumb_data || null, duration: r.duration ?? null }
+        : { thumb: null, thumbData: null, duration: null, failed: true, failedAt: Date.now() }))
+      .catch(() => thumbSet(path, { thumb: null, thumbData: null, duration: null, failed: true, failedAt: Date.now() }))
       .finally(() => { thumbActive--; thumbPending.delete(path); updateThumbSlots(path); processThumbQueue(); });
   }
 }
@@ -1791,11 +1800,11 @@ function thumbPlaceholder(e, variant) {
 function thumbSlotHTML(e, variant = "card") {
   const cached = thumbCache.get(e.path);
   const cls = (variant === "cell" || variant === "colitem") ? "cell-thumb" : "thumb-slot";
-  if (cached && cached.thumb)
+  if (cached && (cached.thumbData || cached.thumb))
     return `<span class="${cls}" data-thumb="${esc(e.path)}" data-variant="${variant}">
-      <img src="${convertFileSrc(cached.thumb)}" alt="" loading="lazy" decoding="async">${variant === "cell" || variant === "colitem" ? "" : durBadge(e)}</span>`;
-  if (thumbCache.has(e.path))  // resolved, no thumbnail: keep icon placeholder
-    return `<span class="${cls}">${thumbPlaceholder(e, variant)}</span>`;
+      <img src="${cached.thumbData || convertFileSrc(cached.thumb)}" alt="" loading="lazy" decoding="async" data-thumb-path="${esc(e.path)}" onerror="window.__thumbImgError(this)">${variant === "cell" || variant === "colitem" ? "" : durBadge(e)}</span>`;
+  if (cached && cached.failed)  // gagal generate: ikon gambar layak, retry saat render lagi
+    return `<span class="${cls}" data-thumb="${esc(e.path)}" data-variant="${variant}">${thumbPlaceholder(e, variant)}</span>`;
   // belum termuat: skeleton shimmer di belakang ikon placeholder
   return `<span class="${cls} thumb-pending" data-thumb="${esc(e.path)}" data-variant="${variant}"><span class="skeleton"></span>${thumbPlaceholder(e, variant)}</span>`;
 }
@@ -1803,11 +1812,39 @@ function thumbHTML(e, big = true) {
   const size = cfg.iconSize || 104;
   if (e.is_dir) return folderSVG(e.name, big ? size : 30);
   if (needsThumb(e)) return thumbSlotHTML(e, big ? "card" : "cell");
-  if (isImage(e))
-    return `<img src="${convertFileSrc(e.path)}" alt="" loading="lazy" onerror="this.outerHTML=window.__docFallback('${esc(e.ext)}')">`;
+  if (isImage(e)) return previewImgHTML(e.path, e.ext);
   return docSVG(e, big ? Math.round(size * 0.6) : 24);
 }
 if (IS_BROWSER) window.__docFallback = ext => docSVG({ ext }, Math.round((cfg.iconSize || 104) * 0.6));
+/* Img thumbnail yang gagal dimuat tidak boleh jadi ikon tanda tanya:
+   ganti placeholder dan tandai gagal agar dicoba lagi render berikutnya. */
+if (IS_BROWSER) window.__thumbImgError = img => {
+  const path = img.dataset.thumbPath;
+  if (path) thumbSet(path, { thumb: null, thumbData: null, duration: null, failed: true, failedAt: Date.now() });
+  const slot = img.closest("[data-thumb]");
+  const e = (path && entryByPath.get(path)) || { path, name: baseName(path || ""), ext: extOf(path || ""), is_dir: false };
+  if (slot) slot.innerHTML = thumbPlaceholder(e, slot.dataset.variant || "card");
+};
+/* Pratinjau gambar: asset protocol dulu, bila img gagal muat ambil
+   data URL dari backend. Tidak pernah ikon tanda tanya. */
+function previewImgHTML(path, ext, cls = "", maxSize = 1024) {
+  return `<img ${cls ? `class="${cls}" ` : ""}src="${convertFileSrc(path)}" alt="" loading="lazy" decoding="async" data-preview-path="${esc(path)}" data-preview-ext="${esc(ext || "")}" data-preview-size="${maxSize}" onerror="window.__imgFallback(this)">`;
+}
+if (IS_BROWSER) window.__imgFallback = async img => {
+  if (img.dataset.fallbackDone) {
+    img.outerHTML = window.__docFallback(img.dataset.previewExt || "");
+    return;
+  }
+  img.dataset.fallbackDone = "1";
+  try {
+    const data = await invoke("get_image_preview", {
+      path: img.dataset.previewPath,
+      maxSize: +img.dataset.previewSize || 1024,
+    });
+    if (data) { img.src = data; return; }
+  } catch {}
+  img.outerHTML = window.__docFallback(img.dataset.previewExt || "");
+};
 const linkBadge = (e, small = false) => e.is_symlink
   ? `<span class="link-badge" title="Symlink${e.link_target ? " → " + esc(e.link_target) : ""}">${ico("link", small ? 9 : 12, 2.2)}</span>` : "";
 const gitChip = e => e.git_branch
@@ -1854,7 +1891,7 @@ function listIcon(e) {
 function cellIconHTML(e) {
   if (e.is_dir) return `<span class="cell-ico">${folderSVG(e.name, 32)}${linkBadge(e, true)}</span>`;
   if (needsThumb(e)) return thumbSlotHTML(e, "cell");
-  if (isImage(e)) return `<img src="${convertFileSrc(e.path)}" alt="" loading="lazy" onerror="this.style.display='none'">`;
+  if (isImage(e)) return previewImgHTML(e.path, e.ext);
   return `<span class="cell-ico">${ico(listIcon(e), 20)}${linkBadge(e, true)}</span>`;
 }
 function colgroupHTML() {
@@ -2128,7 +2165,7 @@ function colPreviewHTML(e) {
   const cached = thumbCache.get(e.path);
   const pv = e.is_dir ? folderSVG(e.name, 118)
     : needsThumb(e) ? thumbSlotHTML(e, "colpv")
-    : isImage(e) ? `<img src="${convertFileSrc(e.path)}" alt="">`
+    : isImage(e) ? previewImgHTML(e.path, e.ext)
     : docSVG(e, 84);
   return `<div class="col col-preview">
     <div class="pv">${pv}</div>
@@ -2250,8 +2287,8 @@ let galleryStripScroll = 0;
 function galleryVideoPoster(box, e, src) {
   const cached = thumbCache.get(e.path);
   box.innerHTML = `<div class="gal-poster" data-path="${esc(e.path)}">
-    ${cached && cached.thumb
-      ? `<img src="${convertFileSrc(cached.thumb)}" alt="">`
+    ${cached && (cached.thumbData || cached.thumb)
+      ? `<img src="${cached.thumbData || convertFileSrc(cached.thumb)}" alt="" data-thumb-path="${esc(e.path)}" onerror="window.__thumbImgError(this)">`
       : `<span data-thumb="${esc(e.path)}" data-variant="poster">${docSVG(e, 110)}</span>`}
     <button class="gal-play" title="${esc(t("play"))}">${ico("play", 30)}</button>
     ${durBadge(e)}</div>`;
@@ -2287,7 +2324,7 @@ function renderGallery(c) {
     invoke("archive_preview", { path: e.archivePath, item: e.archiveItem }).then(temp => {
       if (token !== galleryToken || !$("gal-preview")) return;
       const box = $("gal-preview"), tsrc = convertFileSrc(temp);
-      if (isImage(e)) box.innerHTML = `<img src="${tsrc}" alt="${esc(e.name)}">`;
+      if (isImage(e)) box.innerHTML = previewImgHTML(temp, e.ext, "", 1600);
       else if (isVideo(e)) galleryVideoPoster(box, e, tsrc);
       else if (AUD_EXTS.includes(e.ext)) box.innerHTML = `<audio src="${tsrc}" controls preload="metadata"></audio>`;
       else if (e.ext === "pdf") box.innerHTML = `<iframe src="${tsrc}" title="${esc(e.name)}"></iframe>`;
@@ -2303,7 +2340,7 @@ function renderGallery(c) {
     });
   } else
   if (e.is_dir) pv.innerHTML = `<div style="text-align:center">${folderSVG(e.name, 150)}<p style="color:var(--muted);margin-top:8px">${esc(entryMeta(e))}</p></div>`;
-  else if (isImage(e)) pv.innerHTML = `<img src="${src}" alt="${esc(e.name)}">`;
+  else if (isImage(e)) pv.innerHTML = previewImgHTML(e.path, e.ext, "", 1600);
   else if (isVideo(e)) galleryVideoPoster(pv, e, src);
   else if (AUD_EXTS.includes(e.ext)) pv.innerHTML = `<div style="text-align:center">${docSVG(e, 96)}<p style="margin:12px 0">${esc(e.name)}</p><audio src="${src}" controls preload="metadata"></audio></div>`;
   else if (e.ext === "pdf") pv.innerHTML = `<iframe src="${src}" title="${esc(e.name)}"></iframe>`;
@@ -2645,7 +2682,7 @@ async function renderDetails() {
     : parentPath(d.path) ? baseName(parentPath(d.path)) : t("localDisk");
   let preview;
   if (d.is_dir) preview = folderSVG(d.name, 118);
-  else if (IMG_EXTS.includes(d.ext)) preview = `<img class="${d.width && d.width > d.height ? "wide" : ""}" src="${convertFileSrc(d.path)}" alt="" onerror="this.outerHTML=window.__docFallback('${esc(d.ext)}')">`;
+  else if (IMG_EXTS.includes(d.ext)) preview = previewImgHTML(d.path, d.ext, d.width && d.width > d.height ? "wide" : "");
   else preview = docSVG(d, 84);
   const kindLine = d.is_dir
     ? `${t("folderWord")} · ${d.item_count ?? 0} ${d.item_count===1?t("itemOne"):t("itemMany")}`
@@ -3787,7 +3824,7 @@ async function shareDialog(path) {
     shareActive = true;
     $("share-body").innerHTML = `
       <div class="share-url">${esc(r.url)}</div>
-      ${r.qr_png ? `<div class="share-qr"><img src="${convertFileSrc(r.qr_png)}" alt="QR"></div>` : ""}
+      ${r.qr_png ? `<div class="share-qr">${previewImgHTML(r.qr_png, "png")}</div>` : ""}
       <div style="text-align:center;margin-top:12px">
         <button class="btn" id="share-copy">${ico("copy", 15)} ${esc(t("copyUrl"))}</button>
       </div>`;
@@ -4033,7 +4070,7 @@ async function renderQuickLook() {
         ${children.length > 50 ? `<div>… ${children.length - 50} ${esc(t("moreItems"))}</div>` : ""}
       </div>`;
     } else if (isImage(e)) {
-      body.innerHTML = `<img src="${src}" alt="${esc(e.name)}">`;
+      body.innerHTML = previewImgHTML(e.path, e.ext, "", 1600);
     } else if (VID_EXTS.includes(e.ext)) {
       body.innerHTML = `<video src="${src}" controls preload="none" playsinline></video>`;
     } else if (AUD_EXTS.includes(e.ext)) {
@@ -6123,8 +6160,7 @@ function pickerChoicesHTML(req) {
 function pickerThumb(e) {
   if (e.is_dir) return folderSVG(e.name, 88);
   if (needsThumb(e)) return thumbSlotHTML(e, "card");
-  if (isImage(e))
-    return `<img src="${convertFileSrc(e.path)}" alt="" loading="lazy" decoding="async">`;
+  if (isImage(e)) return previewImgHTML(e.path, e.ext);
   return docSVG(e, 54);
 }
 function pickerVisibleEntries() {

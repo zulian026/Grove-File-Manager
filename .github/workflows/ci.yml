@@ -47,3 +47,4 @@ jobs:
           node tests/visual-harness.mjs
           node tests/open-targets-harness.mjs
           node tests/picker-harness.mjs
+          node tests/thumb-harness.mjs

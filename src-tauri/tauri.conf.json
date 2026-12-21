@@ -5,6 +5,7 @@
       "assetProtocol": {
         "enable": true,
         "scope": [
+          "/**",
           "**"
         ]
       },
@@ -34,5 +35,5 @@
   },
   "identifier": "io.github.zulian026.grove",
   "productName": "Grove",
-  "version": "1.6.2"
+  "version": "1.6.3"
 }

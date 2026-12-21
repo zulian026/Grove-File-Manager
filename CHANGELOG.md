@@ -4,6 +4,20 @@ All notable changes to Grove are documented here. Versions before 1.4.1 were
 developed locally and are summarized from the project notes; 1.4.1 is the
 first public release on GitHub.
 
+## [1.6.3] - 2026-12-21
+
+### Fixed
+- Image thumbnails showed a small broken-image question-mark icon
+  instead of the picture (e.g. a folder of PNG screenshots), even
+  though the thumbnail cache was generated correctly: the frontend
+  loaded cache files through the asset protocol and the `<img>` failed
+  with no fallback. Thumbnails are now delivered to the frontend as
+  data URLs, image previews (Details/Gallery/Quick Look/columns/
+  picker/SVG/QR) fall back to a backend data URL when the asset load
+  fails, a failed thumbnail shows a proper image icon and is retried
+  when the folder is reopened instead of being cached as broken
+  forever, and a corrupt thumbnail cache file is regenerated.
+
 ## [1.6.2] - 2026-12-21
 
 ### Fixed

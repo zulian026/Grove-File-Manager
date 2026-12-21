@@ -131,8 +131,8 @@ Grab the tarball from the
 then:
 
 ```sh
-tar -xzf grove-v1.6.2-linux-x86_64.tar.gz
-cd grove-v1.6.2-linux-x86_64
+tar -xzf grove-v1.6.3-linux-x86_64.tar.gz
+cd grove-v1.6.3-linux-x86_64
 ./install.sh   # installs to ~/.local — no sudo
 ```
 
@@ -296,6 +296,7 @@ node tests/timer-harness.mjs       # polling / automation / idle timers
 node tests/visual-harness.mjs      # accents, density, rubber band, empty states
 node tests/drives-harness.mjs      # HDD/removable drives, mount/unmount, properties
 node tests/picker-harness.mjs      # portal FileChooser picker
+node tests/thumb-harness.mjs       # image thumbnails, retry, preview fallback
 ```
 
 The harnesses drive the real UI in headless Chrome with the Tauri invoke

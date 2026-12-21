@@ -1,6 +1,6 @@
 [package]
 name = "grove"
-version = "1.6.2"
+version = "1.6.3"
 description = "Grove — a fast, lightweight native Linux file manager built with Rust and Tauri 2"
 authors = ["Zulian Alhisyam"]
 license = "MIT"

@@ -1156,7 +1156,7 @@ dependencies = [
 
 [[package]]
 name = "grove"
-version = "1.6.2"
+version = "1.6.3"
 dependencies = [
  "futures-core",
  "serde",

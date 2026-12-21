@@ -4071,7 +4071,48 @@ use std::net::{TcpListener, TcpStream, UdpSocket};
 #[derive(Serialize, Clone)]
 struct ThumbResult {
     thumb: Option<String>,
+    /// Data URL JPEG thumbnail. Frontend memakai ini, bukan asset
+    /// protocol: di WebKitGTK laptop Zulian img asset:// untuk file
+    /// cache gagal dimuat (ikon tanda tanya) walau cache tergenerate.
+    thumb_data: Option<String>,
     duration: Option<f64>,
+}
+
+fn base64_encode(data: &[u8]) -> String {
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity((data.len() + 2) / 3 * 4);
+    for chunk in data.chunks(3) {
+        let b = [chunk[0], *chunk.get(1).unwrap_or(&0), *chunk.get(2).unwrap_or(&0)];
+        out.push(T[(b[0] >> 2) as usize] as char);
+        out.push(T[(((b[0] & 3) << 4) | (b[1] >> 4)) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            T[(((b[1] & 15) << 2) | (b[2] >> 6)) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            T[(b[2] & 63) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
+fn data_url(mime: &str, bytes: &[u8]) -> String {
+    format!("data:{};base64,{}", mime, base64_encode(bytes))
+}
+
+fn thumb_result(cache_file: &Path, duration: Option<f64>) -> ThumbResult {
+    let thumb_data = fs::read(cache_file)
+        .ok()
+        .filter(|b| !b.is_empty())
+        .map(|b| data_url("image/jpeg", &b));
+    ThumbResult {
+        thumb: Some(cache_file.to_string_lossy().into_owned()),
+        thumb_data,
+        duration,
+    }
 }
 
 #[derive(Serialize)]
@@ -4185,8 +4226,13 @@ fn run_quiet(cmd: &mut Command) -> bool {
 }
 
 fn get_thumbnail_impl(path: &str) -> ThumbResult {
+    get_thumbnail_impl_in(path, &thumb_cache_dir())
+}
+
+fn get_thumbnail_impl_in(path: &str, cache_dir: &Path) -> ThumbResult {
     let none = ThumbResult {
         thumb: None,
+        thumb_data: None,
         duration: None,
     };
     let p = PathBuf::from(path);
@@ -4211,7 +4257,7 @@ fn get_thumbnail_impl(path: &str) -> ThumbResult {
             Err(e) => (-(e.duration().as_secs() as i64), 0),
         })
         .unwrap_or((0, 0));
-    let dir = thumb_cache_dir();
+    let dir = cache_dir.to_path_buf();
     if fs::create_dir_all(&dir).is_err() {
         return none;
     }
@@ -4227,11 +4273,16 @@ fn get_thumbnail_impl(path: &str) -> ThumbResult {
             duration = ffprobe_duration(&p);
         }
     }
-    if cache_file.is_file() && fs::metadata(&cache_file).map(|m| m.len()).unwrap_or(0) > 0 {
-        return ThumbResult {
-            thumb: Some(cache_file.to_string_lossy().into_owned()),
-            duration,
-        };
+    if cache_file.is_file() {
+        // Cache rusak/kosong tidak boleh menelan thumbnail selamanya:
+        // hanya sajikan JPEG yang header-nya valid, selain itu generate ulang.
+        let valid = fs::read(&cache_file)
+            .map(|b| b.len() > 2 && b[0] == 0xFF && b[1] == 0xD8)
+            .unwrap_or(false);
+        if valid {
+            return thumb_result(&cache_file, duration);
+        }
+        let _ = fs::remove_file(&cache_file);
     }
     // Generate into a unique temp file, then rename so a partial file is
     // never served as a cache hit.
@@ -4320,6 +4371,7 @@ fn get_thumbnail_impl(path: &str) -> ThumbResult {
         let _ = fs::remove_file(&tmp);
         return ThumbResult {
             thumb: None,
+            thumb_data: None,
             duration,
         };
     }
@@ -4327,13 +4379,11 @@ fn get_thumbnail_impl(path: &str) -> ThumbResult {
         let _ = fs::remove_file(&tmp);
         // Another caller may have won the race; serve theirs if present.
         if cache_file.is_file() {
-            return ThumbResult {
-                thumb: Some(cache_file.to_string_lossy().into_owned()),
-                duration,
-            };
+            return thumb_result(&cache_file, duration);
         }
         return ThumbResult {
             thumb: None,
+            thumb_data: None,
             duration,
         };
     }
@@ -4344,10 +4394,7 @@ fn get_thumbnail_impl(path: &str) -> ThumbResult {
     if n % 32 == 31 {
         evict_thumb_cache_in(&dir, THUMB_CACHE_LIMIT);
     }
-    ThumbResult {
-        thumb: Some(cache_file.to_string_lossy().into_owned()),
-        duration,
-    }
+    thumb_result(&cache_file, duration)
 }
 
 #[tauri::command]
@@ -4356,8 +4403,86 @@ async fn get_thumbnail(path: String) -> ThumbResult {
         .await
         .unwrap_or(ThumbResult {
             thumb: None,
+            thumb_data: None,
             duration: None,
         })
+}
+
+/// Pratinjau gambar sebagai data URL (Details/Gallery/Quick Look dan
+/// fallback img yang gagal dimuat lewat asset protocol).
+fn get_image_preview_impl(path: &str, max_size: u32) -> Option<String> {
+    let p = PathBuf::from(path);
+    let md = fs::metadata(&p).ok()?;
+    if !md.is_file() {
+        return None;
+    }
+    let ext = ext_of(&p);
+    let mime = match ext.as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "bmp" => "image/bmp",
+        "avif" => "image/avif",
+        "svg" => "image/svg+xml",
+        "ico" => "image/x-icon",
+        _ => return None,
+    };
+    let max_size = max_size.clamp(64, 2048);
+    // SVG dan file kecil: kirim asli. Selain itu downscale via magick.
+    if ext == "svg" || md.len() <= 512 * 1024 {
+        if md.len() > 8 * 1024 * 1024 {
+            return None;
+        }
+        return fs::read(&p).ok().map(|b| data_url(mime, &b));
+    }
+    if which("magick").is_none() {
+        return None;
+    }
+    let dir = thumb_cache_dir();
+    fs::create_dir_all(&dir).ok()?;
+    static PREVIEW_COUNTER: AtomicU64 = AtomicU64::new(0);
+    let n = PREVIEW_COUNTER.fetch_add(1, Ordering::SeqCst);
+    let tmp = dir.join(format!(".tmp-preview-{}-{}.jpg", std::process::id(), n));
+    let input = if ext == "gif" {
+        format!("{}[0]", p.to_string_lossy())
+    } else {
+        p.to_string_lossy().into_owned()
+    };
+    let ok = run_quiet(
+        Command::new("magick")
+            .arg(input)
+            .args([
+                "-thumbnail",
+                &format!("{max_size}x{max_size}"),
+                "-background",
+                "white",
+                "-flatten",
+                "-quality",
+                "88",
+            ])
+            .arg(&tmp),
+    );
+    let out = if ok {
+        fs::read(&tmp)
+            .ok()
+            .filter(|b| !b.is_empty())
+            .map(|b| data_url("image/jpeg", &b))
+    } else {
+        None
+    };
+    let _ = fs::remove_file(&tmp);
+    out
+}
+
+#[tauri::command]
+async fn get_image_preview(path: String, max_size: Option<u32>) -> Option<String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        get_image_preview_impl(&path, max_size.unwrap_or(1024))
+    })
+    .await
+    .ok()
+    .flatten()
 }
 
 #[tauri::command]
@@ -8527,6 +8652,7 @@ pub fn run() {
             complete_path,
             dir_signature,
             get_thumbnail,
+            get_image_preview,
             thumb_cache_info,
             clear_thumb_cache,
             archive_entries,
@@ -9208,6 +9334,51 @@ mod tests {
         assert!(!dir.join("a.jpg").exists());
         assert!(!dir.join("b.jpg").exists());
         assert!(dir.join("c.jpg").exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn thumb_data_url_and_corrupt_cache_regenerates() {
+        assert_eq!(base64_encode(b""), "");
+        assert_eq!(base64_encode(b"f"), "Zg==");
+        assert_eq!(base64_encode(b"fo"), "Zm8=");
+        assert_eq!(base64_encode(b"foo"), "Zm9v");
+        assert_eq!(data_url("image/png", b"foo"), "data:image/png;base64,Zm9v");
+        if which("magick").is_none() {
+            return;
+        }
+        let dir = temp_dir_unique("thumb-data");
+        let cache = dir.join("cache");
+        // Nama spasi + bullet seperti folder RINCI Zulian.
+        let img = dir.join("Massal • Kuning.png");
+        let ok = Command::new("magick")
+            .args(["-size", "120x80", "gradient:red-blue"])
+            .arg(&img)
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        assert!(ok);
+        let r = get_thumbnail_impl_in(&img.to_string_lossy(), &cache);
+        let data = r.thumb_data.expect("thumb_data harus ada");
+        assert!(data.starts_with("data:image/jpeg;base64,/9j/"), "data URL JPEG");
+        // Rusak file cache: panggilan berikutnya generate ulang, bukan
+        // menyajikan cache rusak selamanya.
+        let cache_file = PathBuf::from(r.thumb.unwrap());
+        fs::write(&cache_file, b"bukan jpeg").unwrap();
+        let r2 = get_thumbnail_impl_in(&img.to_string_lossy(), &cache);
+        assert!(r2
+            .thumb_data
+            .map(|d| d.starts_with("data:image/jpeg;base64,/9j/"))
+            .unwrap_or(false));
+        // Preview gambar kecil + SVG sebagai data URL.
+        let pv = get_image_preview_impl(&img.to_string_lossy(), 1024).unwrap();
+        assert!(pv.starts_with("data:image/png;base64,"));
+        let svg = dir.join("ikon.svg");
+        fs::write(&svg, "<svg xmlns='http://www.w3.org/2000/svg'></svg>").unwrap();
+        assert!(get_image_preview_impl(&svg.to_string_lossy(), 1024)
+            .unwrap()
+            .starts_with("data:image/svg+xml;base64,"));
+        assert!(get_image_preview_impl(&dir.join("x.txt").to_string_lossy(), 1024).is_none());
         let _ = fs::remove_dir_all(&dir);
     }
 

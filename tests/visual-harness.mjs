@@ -48,7 +48,7 @@ window.__TAURI__ = { core: { convertFileSrc: p => p, invoke: async (cmd, args) =
       case "build_folder_sizes": return {};
       case "get_thumbnail":
         await new Promise(r => setTimeout(r, 900));
-        return { thumb:"data:image/png;base64,iVBORw0KGgo=", duration:null };
+        return { thumb:"/home/user/.cache/grove/thumbs/x.jpg", thumb_data:"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFAAH/q842iQAAAABJRU5ErkJggg==", duration:null };
       case "thumb_cache_info": return { bytes:0, files:0 };
       case "search_files": case "search_advanced":
         return String(args.query).includes("zzz") ? [] : ENTRIES;
